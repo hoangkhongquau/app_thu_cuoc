@@ -7,10 +7,12 @@ class ImportResult {
   const ImportResult({
     required this.processedCount,
     required this.missingFrequentCustomers,
+    this.importedAccounts = const {},
   });
 
   final int processedCount;
   final List<Map<String, dynamic>> missingFrequentCustomers;
+  final Set<String> importedAccounts;
 }
 
 class DbHelper {
@@ -38,12 +40,72 @@ class DbHelper {
     _currentUserId = null;
   }
 
+  static Future<bool> hasLocalCustomerData([String? userId]) async {
+    final normalizedUserId = (userId ?? _currentUserId)?.trim();
+    if (normalizedUserId == null || normalizedUserId.isEmpty) return false;
+    final database = await db;
+    final counts = await database.rawQuery(
+      'SELECT '
+      '(SELECT COUNT(*) FROM khach_hang WHERE user_id = ?) + '
+      '(SELECT COUNT(*) FROM so_tay_khach_hang WHERE user_id = ?) AS cnt',
+      [normalizedUserId, normalizedUserId],
+    );
+    return Sqflite.firstIntValue(counts) != 0;
+  }
+
+  static Future<void> assignQuickMethod({
+    required String account,
+    required String method,
+  }) async {
+    final userId = currentUserId;
+    final database = await db;
+    await database.transaction((transaction) async {
+      await transaction.update(
+        'khach_hang',
+        {'hinh_thuc': method, 'co_thay_doi': 1},
+        where: 'user_id = ? AND ma_tb = ?',
+        whereArgs: [userId, account],
+      );
+
+      final current = await transaction.query(
+        'khach_hang',
+        where: 'user_id = ? AND ma_tb = ?',
+        whereArgs: [userId, account],
+      );
+      if (current.isEmpty) return;
+      final row = Map<String, Object?>.from(current.single);
+      final existingNotebook = await transaction.query(
+        'so_tay_khach_hang',
+        where: 'user_id = ? AND ma_tb = ?',
+        whereArgs: [userId, account],
+      );
+      final notebook = existingNotebook.isEmpty
+          ? null
+          : Map<String, Object?>.from(existingNotebook.single);
+      await transaction.insert('so_tay_khach_hang', {
+        'user_id': userId,
+        'ma_tb': account,
+        'ho_ten': row['ho_ten'],
+        'dia_chi': row['dia_chi'],
+        'sdt': row['sdt'],
+        'dich_vu': row['dich_vu'],
+        'to_thu_goc': row['to_thu_goc'],
+        'khu_vuc': row['khu_vuc'],
+        'hinh_thuc': method,
+        'ghi_chu': notebook?['ghi_chu'] ?? row['ghi_chu'],
+        'latitude': notebook?['latitude'],
+        'longitude': notebook?['longitude'],
+        'co_thay_doi': 1,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
   static Future<Database> get db async {
     if (_db != null) return _db!;
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dbPath, 'thu_cuoc_lang_co.db'),
-      version: 5,
+      version: 6,
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE so_tay_khach_hang (
@@ -59,6 +121,7 @@ class DbHelper {
             ghi_chu TEXT,
             latitude REAL,
             longitude REAL,
+            co_thay_doi INTEGER DEFAULT 0,
             PRIMARY KEY (user_id, ma_tb)
           )
         ''');
@@ -83,6 +146,7 @@ class DbHelper {
             ngay_cap_nhat TEXT,
             gio_cap_nhat TEXT,
             con_ton_cuoc INTEGER DEFAULT 1,
+            co_thay_doi INTEGER DEFAULT 0,
             PRIMARY KEY (user_id, ma_tb)
           )
         ''');
@@ -140,6 +204,18 @@ class DbHelper {
         }
         await _ensureColumn(db, 'so_tay_khach_hang', 'latitude', 'REAL');
         await _ensureColumn(db, 'so_tay_khach_hang', 'longitude', 'REAL');
+        await _ensureColumn(
+          db,
+          'so_tay_khach_hang',
+          'co_thay_doi',
+          'INTEGER DEFAULT 0',
+        );
+        await _ensureColumn(
+          db,
+          'khach_hang',
+          'co_thay_doi',
+          'INTEGER DEFAULT 0',
+        );
         if (oldVersion < 5) {
           await _migrateToUserScopedSchema(db);
         }
@@ -257,6 +333,35 @@ class DbHelper {
     );
     await database.execute('DROP TABLE khach_hang');
     await database.execute('ALTER TABLE khach_hang_v5 RENAME TO khach_hang');
+  }
+
+  static Future<void> restoreNotebookCustomers(
+    Iterable<Map<String, dynamic>> customers,
+  ) async {
+    final userId = currentUserId;
+    final database = await db;
+    await database.transaction((transaction) async {
+      final batch = transaction.batch();
+      for (final customer in customers) {
+        final maTb = customer['ma_tb'] as String;
+        batch.insert('so_tay_khach_hang', {
+          'user_id': userId,
+          'ma_tb': maTb,
+          'khu_vuc': customer['khu_vuc'],
+          'hinh_thuc': customer['hinh_thuc'],
+          'ghi_chu': customer['ghi_chu'],
+          'latitude': customer['latitude'],
+          'longitude': customer['longitude'],
+        }, conflictAlgorithm: ConflictAlgorithm.replace);
+        batch.update(
+          'khach_hang',
+          {'hinh_thuc': customer['hinh_thuc'], 'ghi_chu': customer['ghi_chu']},
+          where: 'user_id = ? AND ma_tb = ?',
+          whereArgs: [userId, maTb],
+        );
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   static Future<void> claimLegacyData(String userId) async {
@@ -737,6 +842,7 @@ class DbHelper {
     return ImportResult(
       processedCount: totalProcessed,
       missingFrequentCustomers: missingFrequentCustomers,
+      importedAccounts: Set<String>.from(accountsInLastSheet),
     );
   }
 }

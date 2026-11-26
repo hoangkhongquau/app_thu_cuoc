@@ -12,6 +12,7 @@ import 'firebase_options.dart';
 import 'screens/auth_screen.dart';
 import 'screens/home_screen.dart';
 import 'screens/license_screen.dart';
+import 'screens/quick_assign_screen.dart';
 import 'services/auth_license_service.dart';
 import 'services/db_helper.dart';
 
@@ -99,7 +100,8 @@ class _AuthenticatedHome extends StatefulWidget {
 }
 
 class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
-  late Future<void> _prepareUser;
+  late Future<_InitialRoute> _prepareUser;
+  bool _cloudPromptScheduled = false;
 
   @override
   void initState() {
@@ -107,7 +109,7 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     _prepareUser = _prepare();
   }
 
-  Future<void> _prepare() async {
+  Future<_InitialRoute> _prepare() async {
     DbHelper.setCurrentUserId(widget.user.uid);
     final licenseService = AuthLicenseService.instance;
     await licenseService.waitForAuthenticationSetup();
@@ -116,11 +118,18 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     }
     await licenseService.validateAccess(widget.user.uid);
     await DbHelper.claimLegacyData(widget.user.uid);
+    if (await DbHelper.hasLocalCustomerData(widget.user.uid)) {
+      return _InitialRoute.home;
+    }
+    if (await licenseService.hasNotebookBackup(widget.user.uid)) {
+      return _InitialRoute.restorePrompt;
+    }
+    return _InitialRoute.quickAssign;
   }
 
   @override
   Widget build(BuildContext context) {
-    return FutureBuilder<void>(
+    return FutureBuilder<_InitialRoute>(
       future: _prepareUser,
       builder: (context, snapshot) {
         if (snapshot.hasError) {
@@ -141,7 +150,23 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
             isLoading: true,
           );
         }
-        return const HomeScreen();
+        switch (snapshot.data!) {
+          case _InitialRoute.quickAssign:
+            return const QuickAssignScreen();
+          case _InitialRoute.restorePrompt:
+            if (!_cloudPromptScheduled) {
+              _cloudPromptScheduled = true;
+              WidgetsBinding.instance.addPostFrameCallback(
+                (_) => _showCloudRestorePrompt(),
+              );
+            }
+            return const _StatusScreen(
+              message: 'Đang kiểm tra bản sao lưu Sổ tay...',
+              isLoading: true,
+            );
+          case _InitialRoute.home:
+            return const HomeScreen();
+        }
       },
     );
   }
@@ -151,7 +176,61 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     setState(() => _prepareUser = preparation);
     return preparation;
   }
+
+  Future<void> _showCloudRestorePrompt() async {
+    final shouldRestore = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (context) => AlertDialog(
+        title: const Text('Tải bản sao lưu Sổ tay?'),
+        content: const Text(
+          'Máy hiện trống dữ liệu, nhưng tài khoản có bản sao lưu Sổ tay trên cloud.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Không, bắt đầu mới'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Tải về máy'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted) return;
+
+    if (shouldRestore == true) {
+      try {
+        final contents = await AuthLicenseService.instance
+            .downloadNotebookBackup(widget.user.uid);
+        if (contents != null) {
+          final customers = DbHelper.parseNotebookBackup(contents);
+          await DbHelper.restoreNotebookCustomers(customers);
+          if (!mounted) return;
+          Navigator.of(context).pushAndRemoveUntil(
+            MaterialPageRoute(builder: (_) => const HomeScreen()),
+            (_) => false,
+          );
+          return;
+        }
+      } on Exception catch (error) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text('Không thể tải Sổ tay: $error')));
+      }
+    }
+    if (mounted) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const QuickAssignScreen()),
+        (_) => false,
+      );
+    }
+  }
 }
+
+enum _InitialRoute { home, restorePrompt, quickAssign }
 
 class _StatusScreen extends StatelessWidget {
   const _StatusScreen({

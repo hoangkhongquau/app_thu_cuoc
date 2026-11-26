@@ -17,6 +17,7 @@ import 'package:sqflite/sqflite.dart';
 import '../services/db_helper.dart';
 import '../services/auth_license_service.dart';
 import '../services/excel_parser.dart';
+import 'quick_assign_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -751,6 +752,10 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
       await file.writeAsString(backup, encoding: utf8, flush: true);
+      await AuthLicenseService.instance.uploadNotebookBackup(
+        DbHelper.currentUserId,
+        backup,
+      );
       await SharePlus.instance.share(
         ShareParams(
           files: [XFile(file.path)],
@@ -986,6 +991,10 @@ class _HomeScreenState extends State<HomeScreen> {
             onSelected: (action) {
               if (action == 'renew') {
                 _showRenewalDialog();
+              } else if (action == 'quick_assign') {
+                Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const QuickAssignScreen()),
+                );
               } else if (action == 'backup') {
                 _exportNotebookBackup();
               } else if (action == 'restore') {
@@ -995,6 +1004,16 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'quick_assign',
+                child: Row(
+                  children: [
+                    Icon(Icons.flash_on),
+                    SizedBox(width: 12),
+                    Text('Gắn nhanh hình thức'),
+                  ],
+                ),
+              ),
               PopupMenuItem(
                 value: 'renew',
                 child: Row(

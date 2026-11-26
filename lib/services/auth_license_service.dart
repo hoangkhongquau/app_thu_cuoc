@@ -161,6 +161,39 @@ class AuthLicenseService {
     }
   }
 
+  Future<bool> hasNotebookBackup(String userId) async {
+    final snapshot = await _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('backups')
+        .doc('notebook')
+        .get();
+    return snapshot.exists && snapshot.data()?['contents'] is String;
+  }
+
+  Future<String?> downloadNotebookBackup(String userId) async {
+    final snapshot = await _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('backups')
+        .doc('notebook')
+        .get();
+    final contents = snapshot.data()?['contents'];
+    return contents is String ? contents : null;
+  }
+
+  Future<void> uploadNotebookBackup(String userId, String contents) {
+    return _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('backups')
+        .doc('notebook')
+        .set({
+          'contents': contents,
+          'updated_at': FieldValue.serverTimestamp(),
+        });
+  }
+
   Future<void> sendPasswordResetEmail(String email) {
     final normalizedEmail = email.trim();
     if (normalizedEmail.isEmpty || !normalizedEmail.contains('@')) {
