@@ -678,34 +678,50 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _updateStatus(String maTb, int newStatus) async {
+    Map<String, dynamic>? previousCustomer;
+    for (final customer in _allData) {
+      if (customer['ma_tb'].toString() == maTb) {
+        previousCustomer = customer;
+        break;
+      }
+    }
+    final previousValues = <String, Object?>{
+      'trang_thai': previousCustomer?['trang_thai'] ?? 0,
+      'ngay_cap_nhat': previousCustomer?['ngay_cap_nhat'] ?? '',
+      'gio_cap_nhat': previousCustomer?['gio_cap_nhat'] ?? '',
+    };
+
+    final now = DateTime.now();
+    final today = DateFormat('yyyy-MM-dd').format(now);
+    final timeStr = DateFormat('HH:mm').format(now);
+    final changes = <String, Object?>{
+      'trang_thai': newStatus,
+      'ngay_cap_nhat': newStatus == 0 ? '' : today,
+      'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
+    };
+
+    _updateCustomerInMemory(maTb, changes);
+
     try {
       final database = await DbHelper.db;
-      final now = DateTime.now();
-      final today = DateFormat('yyyy-MM-dd').format(now);
-      final timeStr = DateFormat('HH:mm').format(now);
       final updatedRows = await database.update(
         'khach_hang',
-        {
-          'trang_thai': newStatus,
-          'ngay_cap_nhat': newStatus == 0 ? '' : today,
-          'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
-        },
+        changes,
         where: 'user_id = ? AND ma_tb = ?',
         whereArgs: [DbHelper.currentUserId, maTb],
       );
+      if (!mounted) return;
       if (updatedRows == 0) {
+        _updateCustomerInMemory(maTb, previousValues);
         _showMessage('Không tìm thấy thuê bao $maTb để cập nhật.');
         return;
       }
-      if (!mounted) return;
 
-      _updateCustomerInMemory(maTb, {
-        'trang_thai': newStatus,
-        'ngay_cap_nhat': newStatus == 0 ? '' : today,
-        'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
-      }, removeIfNoLongerActive: true);
+      _updateCustomerInMemory(maTb, const {}, removeIfNoLongerActive: true);
       _showMessage('Đã cập nhật trạng thái thu.');
     } on Exception catch (error) {
+      if (!mounted) return;
+      _updateCustomerInMemory(maTb, previousValues);
       _showMessage('Không thể cập nhật trạng thái thu: $error');
     }
   }
