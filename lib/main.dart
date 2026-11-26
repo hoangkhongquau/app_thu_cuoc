@@ -40,6 +40,16 @@ class ThuCuocApp extends StatelessWidget {
 }
 
 // ==================== DATABASE HELPER (SQLITE 2 BẢNG) ====================
+class ImportResult {
+  const ImportResult({
+    required this.processedCount,
+    required this.missingFrequentCustomers,
+  });
+
+  final int processedCount;
+  final List<Map<String, dynamic>> missingFrequentCustomers;
+}
+
 class DbHelper {
   static Database? _db;
 
@@ -48,7 +58,7 @@ class DbHelper {
     final dbPath = await getDatabasesPath();
     _db = await openDatabase(
       p.join(dbPath, 'thu_cuoc_lang_co.db'),
-      version: 3,
+      version: 4,
       onCreate: (db, version) async {
         // Bảng 1: Sổ tay khách hàng (Lưu vĩnh viễn Hình thức & Ghi chú của từng thuê bao)
         await db.execute('''
@@ -82,6 +92,7 @@ class DbHelper {
             dau_ky INTEGER DEFAULT 0,
             ton_cuoc INTEGER DEFAULT 0,
             du_kien_chan TEXT,
+            trang_thai_tb TEXT,
             trang_thai INTEGER DEFAULT 0,
             ngay_cap_nhat TEXT,
             gio_cap_nhat TEXT,
@@ -116,6 +127,15 @@ class DbHelper {
           await db.execute(
             'ALTER TABLE khach_hang ADD COLUMN con_ton_cuoc INTEGER DEFAULT 1',
           );
+        }
+        if (oldVersion < 4) {
+          final khCols = await db.rawQuery('PRAGMA table_info(khach_hang)');
+          final khColNames = khCols.map((column) => column['name']).toSet();
+          if (!khColNames.contains('trang_thai_tb')) {
+            await db.execute(
+              'ALTER TABLE khach_hang ADD COLUMN trang_thai_tb TEXT',
+            );
+          }
         }
         final columns = await db.rawQuery(
           'PRAGMA table_info(so_tay_khach_hang)',
@@ -164,6 +184,117 @@ class DbHelper {
     return 'Khác';
   }
 
+  static String encodeNotebookBackup(Iterable<Map<String, dynamic>> customers) {
+    final records = customers.map((customer) {
+      final maTb = (customer['ma_tb'] ?? '').toString().trim();
+      final latitude = customer['latitude'];
+      final longitude = customer['longitude'];
+      if (maTb.isEmpty) {
+        throw const FormatException('Sổ tay có thuê bao thiếu mã account.');
+      }
+      if ((latitude == null) != (longitude == null) ||
+          (latitude != null &&
+              (latitude is! num ||
+                  longitude is! num ||
+                  latitude < -90 ||
+                  latitude > 90 ||
+                  longitude < -180 ||
+                  longitude > 180))) {
+        throw FormatException('Tọa độ GPS không hợp lệ: $maTb.');
+      }
+      return {
+        'ma_tb': maTb,
+        'hinh_thuc': (customer['hinh_thuc'] ?? '').toString(),
+        'ghi_chu': (customer['ghi_chu'] ?? '').toString(),
+        'lat': latitude,
+        'lng': longitude,
+      };
+    }).toList();
+
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': 'app_thu_cuoc_notebook_backup',
+      'version': 1,
+      'exported_at': DateTime.now().toIso8601String(),
+      'customers': records,
+    });
+  }
+
+  static List<Map<String, dynamic>> parseNotebookBackup(String contents) {
+    final decoded = jsonDecode(contents);
+    if (decoded is! Map<String, dynamic> ||
+        decoded['format'] != 'app_thu_cuoc_notebook_backup' ||
+        decoded['version'] != 1 ||
+        decoded['customers'] is! List) {
+      throw const FormatException('Định dạng file sao lưu không được hỗ trợ.');
+    }
+
+    final accounts = <String>{};
+    final customers = <Map<String, dynamic>>[];
+    for (final entry in decoded['customers'] as List) {
+      if (entry is! Map<String, dynamic>) {
+        throw const FormatException('Bản ghi khách hàng không hợp lệ.');
+      }
+      final rawMaTb = entry['ma_tb'];
+      if (rawMaTb is! String || rawMaTb.trim().isEmpty) {
+        throw const FormatException('Có bản ghi thiếu mã account.');
+      }
+      final maTb = rawMaTb.trim();
+      if (!accounts.add(maTb)) {
+        throw FormatException('Mã account bị trùng trong file: $maTb.');
+      }
+
+      final hinhThuc = entry['hinh_thuc'];
+      final ghiChu = entry['ghi_chu'];
+      if ((hinhThuc != null && hinhThuc is! String) ||
+          (ghiChu != null && ghiChu is! String)) {
+        throw FormatException('Hình thức hoặc ghi chú không hợp lệ: $maTb.');
+      }
+      final latitude = entry['lat'];
+      final longitude = entry['lng'];
+      if ((latitude == null) != (longitude == null) ||
+          (latitude != null &&
+              (latitude is! num ||
+                  longitude is! num ||
+                  latitude < -90 ||
+                  latitude > 90 ||
+                  longitude < -180 ||
+                  longitude > 180))) {
+        throw FormatException('Tọa độ GPS không hợp lệ: $maTb.');
+      }
+
+      customers.add({
+        'ma_tb': maTb,
+        'hinh_thuc': hinhThuc ?? '',
+        'ghi_chu': ghiChu ?? '',
+        'latitude': latitude?.toDouble(),
+        'longitude': longitude?.toDouble(),
+      });
+    }
+    return customers;
+  }
+
+  static List<Map<String, dynamic>> findMissingFrequentCustomers({
+    required Iterable<Map<String, dynamic>> customers,
+    required Set<String> importedAccounts,
+  }) {
+    const frequentMethods = {'TT', 'IN HÓA ĐƠN', 'HD'};
+    final missingCustomers = customers.where((customer) {
+      final maTb = customer['ma_tb'].toString();
+      final method = (customer['hinh_thuc'] ?? '')
+          .toString()
+          .trim()
+          .toUpperCase();
+      return frequentMethods.contains(method) &&
+          !importedAccounts.contains(maTb);
+    }).toList();
+    missingCustomers.sort(
+      (a, b) => (a['ho_ten'] ?? '').toString().compareTo(
+        (b['ho_ten'] ?? '').toString(),
+      ),
+    );
+    return missingCustomers;
+  }
+
   // Đọc danh sách các bảng (sheet) từ file .xlsx hoặc .csv
   static List<List<List<String>>> parseFileToSheets(
     String fileName,
@@ -201,7 +332,7 @@ class DbHelper {
   // Nạp dữ liệu vào CSDL với 2 chế độ:
   // isTonCuocFile = false -> Nạp file Đầu kỳ / Học sổ tay từ file cũ
   // isTonCuocFile = true  -> Nạp file Tồn cước hàng ngày (Loại bỏ thuê bao đã tự TT/đã thu trên hệ thống)
-  static Future<int> importRowsList(
+  static Future<ImportResult> importRowsList(
     List<List<List<String>>> sheets, {
     required bool isTonCuocFile,
   }) async {
@@ -223,6 +354,7 @@ class DbHelper {
 
     int totalProcessed = 0;
     Set<String> accountsInLastSheet = {};
+    bool hasLastSheetWithAccountColumn = false;
 
     for (int sIdx = 0; sIdx < sheets.length; sIdx++) {
       final rows = sheets[sIdx];
@@ -247,6 +379,9 @@ class DbHelper {
       int idxDiaChi = headers.indexWhere((h) => h.contains('Địa chỉ'));
       int idxSdt = headers.indexWhere((h) => h.contains('Số điện thoại'));
       int idxDichVu = headers.indexWhere((h) => h == 'Dịch vụ');
+      int idxTrangThaiTb = headers.indexWhere(
+        (h) => h.toLowerCase().contains('trạng thái'),
+      );
       int idxDauKy = headers.indexWhere((h) => h.contains('Đầu kỳ'));
       int idxTonCuoc = headers.indexWhere((h) => h.contains('Tồn cước'));
       int idxToThu = headers.indexWhere((h) => h == 'Tổ thu');
@@ -261,6 +396,7 @@ class DbHelper {
 
       final batch = database.batch();
       final bool isLastSheet = (sIdx == sheets.length - 1);
+      if (isLastSheet) hasLastSheetWithAccountColumn = true;
 
       for (int i = headerRowIdx + 1; i < rows.length; i++) {
         final r = rows[i];
@@ -292,6 +428,12 @@ class DbHelper {
             idxDichVu != -1 && r.length > idxDichVu && r[idxDichVu].isNotEmpty
             ? r[idxDichVu].trim()
             : (oldCurrent?['dich_vu'] ?? oldSoTay?['dich_vu'] ?? '');
+        String trangThaiTb =
+            idxTrangThaiTb != -1 &&
+                r.length > idxTrangThaiTb &&
+                r[idxTrangThaiTb].trim().isNotEmpty
+            ? r[idxTrangThaiTb].trim()
+            : (oldCurrent?['trang_thai_tb'] ?? '');
         String toThuGoc =
             idxToThu != -1 && r.length > idxToThu && r[idxToThu].isNotEmpty
             ? r[idxToThu].trim()
@@ -401,6 +543,7 @@ class DbHelper {
             'dau_ky': dauKy,
             'ton_cuoc': tonCuoc,
             'du_kien_chan': duKienChan,
+            'trang_thai_tb': trangThaiTb,
             'trang_thai': trangThai,
             'ngay_cap_nhat': ngayCapNhat,
             'gio_cap_nhat': gioCapNhat,
@@ -429,6 +572,7 @@ class DbHelper {
         String ma = row['ma_tb'].toString();
         int st = (row['trang_thai'] as int?) ?? 0;
         if (!accountsInLastSheet.contains(ma)) {
+          if (st == 3) continue;
           // Nếu chưa thu (st == 0) mà biến mất khỏi file tồn cước -> Đánh dấu con_ton_cuoc = 0 để loại ra
           if (st == 0) {
             batchClean.delete(
@@ -449,7 +593,18 @@ class DbHelper {
       await batchClean.commit(noResult: true);
     }
 
-    return totalProcessed;
+    final missingFrequentCustomers =
+        !isTonCuocFile && hasLastSheetWithAccountColumn
+        ? findMissingFrequentCustomers(
+            customers: soTayMap.values,
+            importedAccounts: accountsInLastSheet,
+          )
+        : <Map<String, dynamic>>[];
+
+    return ImportResult(
+      processedCount: totalProcessed,
+      missingFrequentCustomers: missingFrequentCustomers,
+    );
   }
 }
 
@@ -617,8 +772,8 @@ class _HomeScreenState extends State<HomeScreen> {
     final database = await DbHelper.db;
     final rows = await database.query(
       'khach_hang',
-      where: 'con_ton_cuoc = ?',
-      whereArgs: [1],
+      where: 'con_ton_cuoc = ? OR trang_thai = ?',
+      whereArgs: [1, 3],
       orderBy: 'ho_ten ASC',
     );
     final coordinateRows = await database.query(
@@ -736,7 +891,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return filtered;
   }
 
-  void _showLocationMessage(String message) {
+  void _showMessage(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
@@ -745,12 +900,12 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<Position?> _getCurrentPosition() async {
     if (!Platform.isAndroid && !Platform.isIOS) {
-      _showLocationMessage('Định vị chỉ hỗ trợ trên Android và iPhone.');
+      _showMessage('Định vị chỉ hỗ trợ trên Android và iPhone.');
       return null;
     }
     try {
       if (!await Geolocator.isLocationServiceEnabled()) {
-        _showLocationMessage('Hãy bật dịch vụ định vị trên điện thoại.');
+        _showMessage('Hãy bật dịch vụ định vị trên điện thoại.');
         return null;
       }
 
@@ -760,7 +915,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       if (permission == LocationPermission.denied ||
           permission == LocationPermission.deniedForever) {
-        _showLocationMessage(
+        _showMessage(
           permission == LocationPermission.deniedForever
               ? 'Quyền vị trí bị từ chối vĩnh viễn. Hãy bật quyền trong Cài đặt.'
               : 'Ứng dụng cần quyền vị trí để định vị.',
@@ -775,7 +930,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     } on Exception catch (error) {
-      _showLocationMessage('Không lấy được vị trí GPS: $error');
+      _showMessage('Không lấy được vị trí GPS: $error');
       return null;
     }
   }
@@ -799,7 +954,7 @@ class _HomeScreenState extends State<HomeScreen> {
       'longitude': position.longitude,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     await _loadData();
-    _showLocationMessage('Đã lưu vị trí GPS cho thuê bao ${item['ma_tb']}.');
+    _showMessage('Đã lưu vị trí GPS cho thuê bao ${item['ma_tb']}.');
   }
 
   Future<void> _toggleNearbyMode() async {
@@ -860,13 +1015,13 @@ class _HomeScreenState extends State<HomeScreen> {
     await _loadData();
   }
 
-  Future<void> _copyAccount(String maTb) async {
-    await Clipboard.setData(ClipboardData(text: maTb));
+  Future<void> _copyText(String label, String value) async {
+    await Clipboard.setData(ClipboardData(text: value));
     if (!mounted) return;
     ScaffoldMessenger.of(context).clearSnackBars();
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('Đã sao chép Account: $maTb'),
+        content: Text('Đã sao chép $label: $value'),
         duration: const Duration(seconds: 1),
         behavior: SnackBarBehavior.floating,
       ),
@@ -909,6 +1064,57 @@ class _HomeScreenState extends State<HomeScreen> {
       'longitude': result.clearCoordinates ? null : item['longitude'],
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     await _loadData();
+  }
+
+  Future<void> _showMissingFrequentCustomers(
+    List<Map<String, dynamic>> customers,
+  ) async {
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Khách quen vắng mặt'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Có ${customers.length} khách quen thu trực tiếp tháng trước '
+                'nhưng không có trong file Đầu kỳ tháng này:',
+              ),
+              const SizedBox(height: 8),
+              SizedBox(
+                height: 280,
+                child: ListView.builder(
+                  itemCount: customers.length,
+                  itemBuilder: (context, index) {
+                    final customer = customers[index];
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        (customer['ho_ten'] ?? 'Chưa có tên').toString(),
+                      ),
+                      subtitle: Text(
+                        '${customer['ma_tb']} • ${customer['hinh_thuc']}',
+                      ),
+                    );
+                  },
+                ),
+              ),
+              const Text('Danh sách này chỉ để kiểm tra, không tự xóa khách.'),
+            ],
+          ),
+        ),
+        actions: [
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Đã kiểm tra'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _pickAndImportFile() async {
@@ -959,29 +1165,146 @@ class _HomeScreenState extends State<HomeScreen> {
 
     if (isTonCuoc == null) return;
 
-    final result = await FilePicker.pickFile(
+    final selectedFile = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['xlsx', 'csv'],
     );
-    if (result != null) {
-      final bytes = await result.readAsBytes();
-      final sheets = DbHelper.parseFileToSheets(result.name, bytes);
-      final count = await DbHelper.importRowsList(
+    if (selectedFile != null) {
+      final bytes = await selectedFile.readAsBytes();
+      final sheets = DbHelper.parseFileToSheets(selectedFile.name, bytes);
+      final importResult = await DbHelper.importRowsList(
         sheets,
         isTonCuocFile: isTonCuoc,
       );
       await _loadData();
+      if (!mounted) return;
+      if (importResult.missingFrequentCustomers.isNotEmpty) {
+        await _showMissingFrequentCustomers(
+          importResult.missingFrequentCustomers,
+        );
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               isTonCuoc
-                  ? 'Đã đồng bộ file Tồn cước ($count thuê bao còn tồn)!'
-                  : 'Đã nạp Đầu kỳ & lưu Sổ tay ($count thuê bao)!',
+                  ? 'Đã đồng bộ file Tồn cước '
+                        '(${importResult.processedCount} thuê bao còn tồn)!'
+                  : 'Đã nạp Đầu kỳ & lưu Sổ tay '
+                        '(${importResult.processedCount} thuê bao)!',
             ),
           ),
         );
       }
+    }
+  }
+
+  Future<void> _exportNotebookBackup() async {
+    try {
+      final database = await DbHelper.db;
+      final customers = await database.query(
+        'so_tay_khach_hang',
+        columns: ['ma_tb', 'hinh_thuc', 'ghi_chu', 'latitude', 'longitude'],
+        orderBy: 'ma_tb ASC',
+      );
+      final backup = DbHelper.encodeNotebookBackup(customers);
+      final directory = await getTemporaryDirectory();
+      final file = File(
+        p.join(
+          directory.path,
+          'So_Tay_Khach_Hang_${DateTime.now().microsecondsSinceEpoch}.json',
+        ),
+      );
+      await file.writeAsString(backup, encoding: utf8, flush: true);
+      await SharePlus.instance.share(
+        ShareParams(
+          files: [XFile(file.path)],
+          text: 'Bản sao lưu Sổ tay khách hàng',
+        ),
+      );
+      _showMessage('Đã tạo bản sao lưu gồm ${customers.length} khách hàng.');
+    } on Exception catch (error) {
+      _showMessage('Không thể sao lưu Sổ tay: $error');
+    }
+  }
+
+  Future<void> _restoreNotebookBackup() async {
+    try {
+      final selectedFile = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (selectedFile == null) return;
+
+      final customers = DbHelper.parseNotebookBackup(
+        utf8.decode(await selectedFile.readAsBytes()),
+      );
+      if (!mounted) return;
+      if (customers.isEmpty) {
+        _showMessage('File sao lưu không có dữ liệu khách hàng.');
+        return;
+      }
+
+      final shouldRestore = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Khôi phục Sổ tay?'),
+          content: Text(
+            'Sẽ khôi phục ${customers.length} khách hàng. Hình thức, ghi chú '
+            'và tọa độ GPS cùng mã thuê bao sẽ được cập nhật; thông tin tên, '
+            'địa chỉ và trạng thái thu hiện có trên máy được giữ nguyên.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(context).pop(true),
+              child: const Text('Khôi phục'),
+            ),
+          ],
+        ),
+      );
+      if (shouldRestore != true || !mounted) return;
+
+      final database = await DbHelper.db;
+      await database.transaction((transaction) async {
+        final batch = transaction.batch();
+        for (final customer in customers) {
+          final maTb = customer['ma_tb'] as String;
+          batch.insert('so_tay_khach_hang', {
+            'ma_tb': maTb,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          batch.update(
+            'so_tay_khach_hang',
+            {
+              'hinh_thuc': customer['hinh_thuc'],
+              'ghi_chu': customer['ghi_chu'],
+              'latitude': customer['latitude'],
+              'longitude': customer['longitude'],
+            },
+            where: 'ma_tb = ?',
+            whereArgs: [maTb],
+          );
+          batch.update(
+            'khach_hang',
+            {
+              'hinh_thuc': customer['hinh_thuc'],
+              'ghi_chu': customer['ghi_chu'],
+            },
+            where: 'ma_tb = ?',
+            whereArgs: [maTb],
+          );
+        }
+        await batch.commit(noResult: true);
+      });
+      await _loadData();
+      _showMessage('Đã khôi phục ${customers.length} khách hàng vào Sổ tay.');
+    } on FormatException catch (error) {
+      _showMessage('File sao lưu không hợp lệ: ${error.message}');
+    } on Exception catch (error) {
+      _showMessage('Không thể khôi phục Sổ tay: $error');
     }
   }
 
@@ -1113,6 +1436,38 @@ class _HomeScreenState extends State<HomeScreen> {
                 PopupMenuItem(value: 0, child: Text('Tất cả nhà có GPS')),
               ],
             ),
+          PopupMenuButton<String>(
+            tooltip: 'Sao lưu hoặc khôi phục Sổ tay',
+            onSelected: (action) {
+              if (action == 'backup') {
+                _exportNotebookBackup();
+              } else {
+                _restoreNotebookBackup();
+              }
+            },
+            itemBuilder: (context) => const [
+              PopupMenuItem(
+                value: 'backup',
+                child: Row(
+                  children: [
+                    Icon(Icons.backup_outlined),
+                    SizedBox(width: 12),
+                    Text('Sao lưu Sổ tay'),
+                  ],
+                ),
+              ),
+              PopupMenuItem(
+                value: 'restore',
+                child: Row(
+                  children: [
+                    Icon(Icons.settings_backup_restore),
+                    SizedBox(width: 12),
+                    Text('Khôi phục Sổ tay'),
+                  ],
+                ),
+              ),
+            ],
+          ),
           // Nút bật nhanh danh sách các thẻ tác động trong ngày hôm nay
           IconButton(
             icon: Badge(
@@ -1306,9 +1661,16 @@ class _HomeScreenState extends State<HomeScreen> {
                     itemBuilder: (ctx, idx) {
                       final item = _filteredData[idx];
                       final String maTb = (item['ma_tb'] ?? '').toString();
+                      final String sdt = (item['sdt'] ?? '').toString();
                       final int st = item['trang_thai'] ?? 0;
                       final String chan = (item['du_kien_chan'] ?? '')
                           .toString();
+                      final String trangThaiTb = (item['trang_thai_tb'] ?? '')
+                          .toString();
+                      final trangThaiTbItems = trangThaiTb
+                          .split(RegExp(r'[,，]'))
+                          .map((status) => status.trim())
+                          .where((status) => status.isNotEmpty);
                       final String ht = (item['hinh_thuc'] ?? '').toString();
                       final String gc = (item['ghi_chu'] ?? '').toString();
                       final String ngay = (item['ngay_cap_nhat'] ?? '')
@@ -1357,7 +1719,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               Tooltip(
                                 message: 'Chạm để sao chép mã Account',
                                 child: InkWell(
-                                  onTap: () => _copyAccount(maTb),
+                                  onTap: () => _copyText('Account', maTb),
                                   borderRadius: BorderRadius.circular(6),
                                   child: Container(
                                     padding: const EdgeInsets.symmetric(
@@ -1436,10 +1798,52 @@ class _HomeScreenState extends State<HomeScreen> {
                                       'Chặn ngày $chan',
                                       Colors.red.shade700,
                                     ),
-                                  if ((item['sdt'] ?? '').toString().isNotEmpty)
+                                  for (final status in trangThaiTbItems)
                                     _buildBadge(
-                                      'SĐT: ${item['sdt']}',
-                                      Colors.grey.shade800,
+                                      status,
+                                      status.toLowerCase().contains('chặn') ||
+                                              status.toLowerCase().contains(
+                                                'ngưng',
+                                              )
+                                          ? Colors.red.shade700
+                                          : Colors.green.shade700,
+                                    ),
+                                  if (sdt.isNotEmpty)
+                                    InkWell(
+                                      onTap: () => _copyText('SĐT', sdt),
+                                      borderRadius: BorderRadius.circular(4),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 6,
+                                          vertical: 2,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: Colors.grey.shade800
+                                              .withValues(alpha: 0.12),
+                                          borderRadius: BorderRadius.circular(
+                                            4,
+                                          ),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(
+                                              Icons.copy,
+                                              size: 12,
+                                              color: Colors.grey.shade800,
+                                            ),
+                                            const SizedBox(width: 4),
+                                            Text(
+                                              'SĐT: $sdt',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: Colors.grey.shade800,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
                                 ],
                               ),
