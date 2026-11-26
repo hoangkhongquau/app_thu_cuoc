@@ -101,6 +101,7 @@ class _AuthenticatedHome extends StatefulWidget {
 
 class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
   late Future<_InitialRoute> _prepareUser;
+  _InitialRoute? _routeOverride;
   bool _cloudPromptScheduled = false;
 
   @override
@@ -150,9 +151,9 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
             isLoading: true,
           );
         }
-        switch (snapshot.data!) {
+        switch (_routeOverride ?? snapshot.data!) {
           case _InitialRoute.quickAssign:
-            return const QuickAssignScreen();
+            return QuickAssignScreen(onFinished: _finishQuickAssign);
           case _InitialRoute.restorePrompt:
             if (!_cloudPromptScheduled) {
               _cloudPromptScheduled = true;
@@ -175,6 +176,10 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     final preparation = _prepare();
     setState(() => _prepareUser = preparation);
     return preparation;
+  }
+
+  void _finishQuickAssign() {
+    setState(() => _routeOverride = _InitialRoute.home);
   }
 
   Future<void> _showCloudRestorePrompt() async {
@@ -208,11 +213,6 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
           final customers = DbHelper.parseNotebookBackup(contents);
           await DbHelper.restoreNotebookCustomers(customers);
           if (!mounted) return;
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(builder: (_) => const HomeScreen()),
-            (_) => false,
-          );
-          return;
         }
       } on Exception catch (error) {
         if (!mounted) return;
@@ -222,10 +222,7 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
       }
     }
     if (mounted) {
-      Navigator.of(context).pushAndRemoveUntil(
-        MaterialPageRoute(builder: (_) => const QuickAssignScreen()),
-        (_) => false,
-      );
+      setState(() => _routeOverride = _InitialRoute.quickAssign);
     }
   }
 }

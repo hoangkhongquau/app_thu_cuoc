@@ -39,6 +39,14 @@ service cloud.firestore {
       match /backups/{backupId} {
         allow read, write: if isOwner(userId);
       }
+
+      match /sync_customers/{customerId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /sync_state/{stateId} {
+        allow read, write: if isOwner(userId);
+      }
     }
   }
 }

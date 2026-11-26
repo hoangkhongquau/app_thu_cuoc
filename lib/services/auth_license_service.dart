@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -168,10 +169,42 @@ class AuthLicenseService {
         .collection('backups')
         .doc('notebook')
         .get();
-    return snapshot.exists && snapshot.data()?['contents'] is String;
+    if (snapshot.data()?['contents'] is String) return true;
+    final syncState = await _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('sync_state')
+        .doc('current')
+        .get();
+    final syncedCount = syncState.data()?['customer_count'];
+    return syncedCount is num && syncedCount > 0;
   }
 
   Future<String?> downloadNotebookBackup(String userId) async {
+    final syncedCustomers = await _firestore
+        .collection('users')
+        .doc(userId)
+        .collection('sync_customers')
+        .get();
+    if (syncedCustomers.docs.isNotEmpty) {
+      return const JsonEncoder.withIndent('  ').convert({
+        'format': 'app_thu_cuoc_notebook_backup',
+        'version': 2,
+        'exported_at': DateTime.now().toIso8601String(),
+        'customers': syncedCustomers.docs.map((document) {
+          final customer = document.data();
+          return {
+            'ma_tb': customer['ma_tb'],
+            'khu_vuc': customer['khu_vuc'] ?? '',
+            'hinh_thuc': customer['hinh_thuc'] ?? '',
+            'ghi_chu': customer['ghi_chu'] ?? '',
+            'lat': customer['latitude'],
+            'lng': customer['longitude'],
+          };
+        }).toList(),
+      });
+    }
+
     final snapshot = await _firestore
         .collection('users')
         .doc(userId)

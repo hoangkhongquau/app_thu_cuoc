@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:app_thu_cuoc/services/db_helper.dart';
 import 'package:app_thu_cuoc/services/excel_parser.dart';
+import 'package:app_thu_cuoc/services/search_normalizer.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -16,6 +17,37 @@ void main() {
       'An Cư Tân',
     );
     expect(DbHelper.normalizeArea('Phường Thuận An'), 'Khác');
+  });
+
+  test('builds area mapping from prefixes, accents, and common suffixes', () {
+    final prefixMapping = DbHelper.buildAreaMapping([
+      'An Cư Tân',
+      'An Cư Tân Lăng Cô Phú Lộc Thừa Thiên Huế',
+      'An Cu Tan Lăng Cô',
+      'Loan Lý',
+      'Loan Ly Lăng Cô',
+    ]);
+    expect(
+      prefixMapping['An Cư Tân Lăng Cô Phú Lộc Thừa Thiên Huế'],
+      'An Cư Tân',
+    );
+    expect(prefixMapping['An Cu Tan Lăng Cô'], 'An Cư Tân');
+    expect(prefixMapping['Loan Ly Lăng Cô'], 'Loan Lý');
+
+    final suffixMapping = DbHelper.buildAreaMapping([
+      'Thôn 1 Lộc Điền Phú Lộc',
+      'Thôn 2 Lộc Điền Phú Lộc',
+      'Thôn 3 Lộc Điền Phú Lộc',
+    ]);
+    expect(suffixMapping.values.toSet(), {'Thôn 1', 'Thôn 2', 'Thôn 3'});
+  });
+
+  test('normalizes Vietnamese accents and whitespace for customer search', () {
+    expect(
+      normalizeSearchText('  ĐƯỜNG   Trần Hưng Đạo '),
+      'duong tran hung dao',
+    );
+    expect(normalizeSearchText('Số Điện Thoại'), 'so dien thoai');
   });
 
   test('backup preserves area and still accepts version 1 files', () {

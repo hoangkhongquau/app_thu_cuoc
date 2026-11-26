@@ -13,10 +13,14 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../services/db_helper.dart';
 import '../services/auth_license_service.dart';
+import '../services/cloud_sync_service.dart';
 import '../services/excel_parser.dart';
+import '../services/search_normalizer.dart';
+import '../widgets/customer_card.dart';
 import 'quick_assign_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -150,6 +154,14 @@ class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _allData = [];
   List<Map<String, dynamic>> _filteredData = [];
   int _soTayCount = 0;
+  int _cashTotal = 0;
+  int _debtTotal = 0;
+  int _writtenOffTotal = 0;
+  int _cashCustomerCount = 0;
+  int _todayActivityCount = 0;
+  bool _hasCloudChanges = false;
+  bool _isSyncing = false;
+  bool _isSigningOut = false;
   bool _nearbyMode = false;
   bool _isLocating = false;
   Position? _myPos;
@@ -157,6 +169,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _statusBeforeNearby = -1;
 
   String _searchQuery = '';
+  Timer? _searchDebounce;
   String _selectedArea = 'Tất cả';
   String _selectedMethod =
       'Có đánh dấu HT'; // Mặc định lọc khách có đánh dấu TT/CK/HD...
@@ -176,6 +189,12 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _loadData();
+  }
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    super.dispose();
   }
 
   Future<void> _loadData() async {
@@ -211,19 +230,61 @@ class _HomeScreenState extends State<HomeScreen> {
             'latitude': coordinates?['latitude'],
             'longitude': coordinates?['longitude'],
             '_formatted_ton_cuoc': currencyFmt.format(row['ton_cuoc'] ?? 0),
+            '_search_index': normalizeSearchText(
+              [
+                row['ho_ten'],
+                row['dia_chi'],
+                row['ma_tb'],
+                row['sdt'],
+                row['ghi_chu'],
+              ].map((value) => value?.toString() ?? '').join(' '),
+            ),
           };
         })
         .toList(growable: false);
+    final hasCloudChanges = await CloudSyncService.instance.hasPendingChanges();
     if (!mounted) return;
     setState(() {
       _allData = data;
       _soTayCount = stCount;
       _filteredData = _filterData(data);
+      _hasCloudChanges = hasCloudChanges;
+      _recalculateStats();
     });
   }
 
+  void _recalculateStats() {
+    var cashTotal = 0;
+    var debtTotal = 0;
+    var writtenOffTotal = 0;
+    var cashCustomerCount = 0;
+    var todayActivityCount = 0;
+    final today = _todayStr;
+
+    for (final customer in _allData) {
+      final status = (customer['trang_thai'] as num?)?.toInt() ?? 0;
+      final amount = (customer['ton_cuoc'] as num?)?.toInt() ?? 0;
+      final updatedDate = (customer['ngay_cap_nhat'] ?? '').toString();
+      if (status == 1) {
+        cashTotal += amount;
+        cashCustomerCount++;
+      } else if (status == 2) {
+        debtTotal += amount;
+      } else if (status == 3) {
+        writtenOffTotal += amount;
+      }
+      if (status != 0 && updatedDate == today) todayActivityCount++;
+    }
+
+    _cashTotal = cashTotal;
+    _debtTotal = debtTotal;
+    _writtenOffTotal = writtenOffTotal;
+    _cashCustomerCount = cashCustomerCount;
+    _todayActivityCount = todayActivityCount;
+  }
+
   List<Map<String, dynamic>> _filterData(Iterable<Map<String, dynamic>> data) {
-    final q = _searchQuery.toLowerCase().trim();
+    final q = normalizeSearchText(_searchQuery);
     final today = _todayStr;
 
     final filtered = data.where((item) {
@@ -281,16 +342,8 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       if (q.isNotEmpty) {
-        String ten = (item['ho_ten'] ?? '').toString().toLowerCase();
-        String dc = (item['dia_chi'] ?? '').toString().toLowerCase();
-        String ma = (item['ma_tb'] ?? '').toString().toLowerCase();
-        String sdt = (item['sdt'] ?? '').toString().toLowerCase();
-        String gc = (item['ghi_chu'] ?? '').toString().toLowerCase();
-        if (!ten.contains(q) &&
-            !dc.contains(q) &&
-            !ma.contains(q) &&
-            !sdt.contains(q) &&
-            !gc.contains(q)) {
+        final searchIndex = (item['_search_index'] ?? '').toString();
+        if (!searchIndex.contains(q)) {
           return false;
         }
       }
@@ -314,11 +367,44 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _signOut() async {
+    if (_isSigningOut) return;
+    final shouldSignOut = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Đăng xuất?'),
+        content: const Text('Bạn có chắc muốn đăng xuất khỏi tài khoản này?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Ở lại'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Đăng xuất'),
+          ),
+        ],
+      ),
+    );
+    if (shouldSignOut != true || !mounted) return;
+
+    setState(() => _isSigningOut = true);
     try {
       await FirebaseAuth.instance.signOut();
+      DbHelper.clearCurrentUserId();
+    } on FirebaseAuthException catch (error) {
+      _showMessage('Không thể đăng xuất: ${error.message ?? error.code}');
     } on Exception catch (error) {
       _showMessage('Không thể đăng xuất: $error');
+    } finally {
+      if (mounted) setState(() => _isSigningOut = false);
     }
+  }
+
+  Future<void> _openQuickAssign() async {
+    final completed = await Navigator.of(
+      context,
+    ).push<bool>(MaterialPageRoute(builder: (_) => const QuickAssignScreen()));
+    if (completed == true && mounted) await _loadData();
   }
 
   Future<void> _showRenewalDialog() async {
@@ -391,15 +477,15 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Future<Position?> _getCurrentPosition() async {
-    if (!Platform.isAndroid && !Platform.isIOS) {
-      _showMessage('Định vị chỉ hỗ trợ trên Android và iPhone.');
-      return null;
-    }
+  Future<bool> _ensureLocationPermission() async {
     try {
+      if (!Platform.isAndroid && !Platform.isIOS) {
+        _showMessage('Định vị chỉ hỗ trợ trên Android và iPhone.');
+        return false;
+      }
       if (!await Geolocator.isLocationServiceEnabled()) {
         _showMessage('Hãy bật dịch vụ định vị trên điện thoại.');
-        return null;
+        return false;
       }
 
       var permission = await Geolocator.checkPermission();
@@ -413,9 +499,18 @@ class _HomeScreenState extends State<HomeScreen> {
               ? 'Quyền vị trí bị từ chối vĩnh viễn. Hãy bật quyền trong Cài đặt.'
               : 'Ứng dụng cần quyền vị trí để định vị.',
         );
-        return null;
+        return false;
       }
+      return true;
+    } on Exception catch (error) {
+      _showMessage('Không thể kiểm tra quyền định vị: $error');
+      return false;
+    }
+  }
 
+  Future<Position?> _getCurrentPosition() async {
+    try {
+      if (!await _ensureLocationPermission()) return null;
       return await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
           accuracy: LocationAccuracy.high,
@@ -446,8 +541,15 @@ class _HomeScreenState extends State<HomeScreen> {
       'ghi_chu': item['ghi_chu'] ?? '',
       'latitude': position.latitude,
       'longitude': position.longitude,
+      'co_thay_doi': 1,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await _loadData();
+    if (!mounted) return;
+    _updateCustomerInMemory(item['ma_tb'].toString(), {
+      'latitude': position.latitude,
+      'longitude': position.longitude,
+    });
+    await CloudSyncService.instance.markLocalChanged();
+    setState(() => _hasCloudChanges = true);
     _showMessage('Đã lưu vị trí GPS cho thuê bao ${item['ma_tb']}.');
   }
 
@@ -463,17 +565,51 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     if (_isLocating) return;
     setState(() => _isLocating = true);
+    if (!await _ensureLocationPermission()) {
+      if (mounted) setState(() => _isLocating = false);
+      return;
+    }
+    Position? recentPosition;
+    try {
+      recentPosition = await Geolocator.getLastKnownPosition();
+    } on Exception catch (error) {
+      _showMessage('Không đọc được vị trí gần nhất: $error');
+    }
+    if (!mounted) return;
+    if (recentPosition != null) {
+      _enableNearbyMode(recentPosition);
+      unawaited(_refreshNearbyPosition());
+      return;
+    }
     final position = await _getCurrentPosition();
     if (!mounted) return;
-    setState(() => _isLocating = false);
-    if (position == null) return;
+    if (position != null) {
+      _enableNearbyMode(position);
+    } else {
+      setState(() => _isLocating = false);
+    }
+  }
 
+  void _enableNearbyMode(Position position) {
     setState(() {
       _statusBeforeNearby = _selectedStatus;
       _selectedStatus = 0;
       _nearbyMode = true;
       _myPos = position;
+      _isLocating = false;
       _filteredData = _filterData(_allData);
+    });
+  }
+
+  Future<void> _refreshNearbyPosition() async {
+    final position = await _getCurrentPosition();
+    if (!mounted) return;
+    setState(() {
+      _isLocating = false;
+      if (position != null && _nearbyMode) {
+        _myPos = position;
+        _filteredData = _filterData(_allData);
+      }
     });
   }
 
@@ -487,6 +623,53 @@ class _HomeScreenState extends State<HomeScreen> {
   void _applyFilters([VoidCallback? update]) {
     setState(() {
       update?.call();
+      _filteredData = _filterData(_allData);
+    });
+  }
+
+  void _onSearchChanged(String value) {
+    _searchDebounce?.cancel();
+    _searchDebounce = Timer(const Duration(milliseconds: 280), () {
+      if (!mounted) return;
+      _applyFilters(() => _searchQuery = value);
+    });
+  }
+
+  void _updateCustomerInMemory(
+    String account,
+    Map<String, Object?> changes, {
+    bool removeIfNoLongerActive = false,
+  }) {
+    setState(() {
+      Map<String, dynamic>? customer;
+      for (final row in _allData) {
+        if (row['ma_tb'].toString() == account) {
+          customer = row;
+          break;
+        }
+      }
+      if (customer != null) {
+        customer.addAll(changes);
+        customer['_search_index'] = normalizeSearchText(
+          [
+            customer['ho_ten'],
+            customer['dia_chi'],
+            customer['ma_tb'],
+            customer['sdt'],
+            customer['ghi_chu'],
+          ].map((value) => value?.toString() ?? '').join(' '),
+        );
+      }
+
+      if (removeIfNoLongerActive) {
+        _allData.removeWhere((row) {
+          if (row['ma_tb'].toString() != account) return false;
+          final status = (row['trang_thai'] as num?)?.toInt() ?? 0;
+          final isOutstanding = (row['con_ton_cuoc'] as num?)?.toInt() == 1;
+          return !isOutstanding && status != 1 && status != 3;
+        });
+      }
+      _recalculateStats();
       _filteredData = _filterData(_allData);
     });
   }
@@ -506,7 +689,118 @@ class _HomeScreenState extends State<HomeScreen> {
       where: 'user_id = ? AND ma_tb = ?',
       whereArgs: [DbHelper.currentUserId, maTb],
     );
-    await _loadData();
+    _updateCustomerInMemory(maTb, {
+      'trang_thai': newStatus,
+      'ngay_cap_nhat': newStatus == 0 ? '' : today,
+      'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
+    }, removeIfNoLongerActive: true);
+  }
+
+  Future<void> _showPhoneActions(Map<String, dynamic> customer) async {
+    final phone = (customer['sdt'] ?? '').toString().trim();
+    if (phone.isEmpty) return;
+    final name = (customer['ho_ten'] ?? '').toString().trim();
+    final amount = currencyFmt.format(customer['ton_cuoc'] ?? 0);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.copy),
+              title: const Text('Sao chép số điện thoại'),
+              onTap: () => Navigator.pop(context, 'copy'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.call),
+              title: const Text('Gọi điện'),
+              onTap: () => Navigator.pop(context, 'call'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.sms_outlined),
+              title: const Text('Nhắn tin mẫu nhắc cước'),
+              onTap: () => Navigator.pop(context, 'sms'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'copy') {
+      await _copyText('SĐT', phone);
+    } else if (action == 'call') {
+      await _launchContactUri(Uri(scheme: 'tel', path: phone), 'gọi điện');
+    } else if (action == 'sms') {
+      final message = name.isEmpty
+          ? 'Kính nhờ quý khách thanh toán cước còn tồn $amount. Xin cảm ơn.'
+          : 'Kính nhờ $name thanh toán cước còn tồn $amount. Xin cảm ơn.';
+      await _launchContactUri(
+        Uri(scheme: 'sms', path: phone, queryParameters: {'body': message}),
+        'nhắn tin',
+      );
+    }
+  }
+
+  Future<void> _launchContactUri(Uri uri, String action) async {
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        _showMessage('Không thể mở ứng dụng để $action.');
+      }
+    } on Exception catch (error) {
+      _showMessage('Không thể $action: $error');
+    }
+  }
+
+  Future<void> _openCustomerMaps(Map<String, dynamic> customer) async {
+    final latitude = customer['latitude'];
+    final longitude = customer['longitude'];
+    if (latitude is! num || longitude is! num) return;
+    final uri = Uri.https('www.google.com', '/maps/dir/', {
+      'api': '1',
+      'destination': '${latitude.toDouble()},${longitude.toDouble()}',
+    });
+    await _launchContactUri(uri, 'mở Google Maps');
+  }
+
+  Future<void> _showCloudSyncDialog() async {
+    if (_isSyncing) return;
+    late final CloudSyncSnapshot snapshot;
+    try {
+      snapshot = await CloudSyncService.instance.getSnapshot();
+    } on Exception catch (error) {
+      _showMessage('Không thể kiểm tra dữ liệu đồng bộ: $error');
+      return;
+    }
+    if (!mounted) return;
+
+    final request = await showDialog<_CloudSyncRequest>(
+      context: context,
+      builder: (context) => _CloudSyncDialog(snapshot: snapshot),
+    );
+    if (request == null || !mounted) return;
+
+    setState(() => _isSyncing = true);
+    try {
+      if (request.action == _CloudSyncAction.upload) {
+        await CloudSyncService.instance.upload();
+        final hasPendingChanges = await CloudSyncService.instance
+            .hasPendingChanges();
+        if (mounted) setState(() => _hasCloudChanges = hasPendingChanges);
+        _showMessage('Đã đẩy Sổ tay lên mây.');
+      } else {
+        await CloudSyncService.instance.download(merge: request.merge);
+        await _loadData();
+        _showMessage(
+          request.merge
+              ? 'Đã gộp dữ liệu Sổ tay từ mây vào máy.'
+              : 'Đã thay thế Sổ tay trên máy bằng dữ liệu từ mây.',
+        );
+      }
+    } on Exception catch (error) {
+      _showMessage('Đồng bộ thất bại: $error');
+    } finally {
+      if (mounted) setState(() => _isSyncing = false);
+    }
   }
 
   Future<void> _copyText(String label, String value) async {
@@ -540,7 +834,7 @@ class _HomeScreenState extends State<HomeScreen> {
     // Cập nhật đồng thời vào bảng hiện tại và Sổ tay vĩnh viễn
     await database.update(
       'khach_hang',
-      {'hinh_thuc': result.method, 'ghi_chu': result.note},
+      {'hinh_thuc': result.method, 'ghi_chu': result.note, 'co_thay_doi': 1},
       where: 'user_id = ? AND ma_tb = ?',
       whereArgs: [DbHelper.currentUserId, maTb],
     );
@@ -557,8 +851,16 @@ class _HomeScreenState extends State<HomeScreen> {
       'ghi_chu': result.note,
       'latitude': result.clearCoordinates ? null : item['latitude'],
       'longitude': result.clearCoordinates ? null : item['longitude'],
+      'co_thay_doi': 1,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await _loadData();
+    await CloudSyncService.instance.markLocalChanged();
+    _updateCustomerInMemory(maTb, {
+      'hinh_thuc': result.method,
+      'ghi_chu': result.note,
+      'latitude': result.clearCoordinates ? null : item['latitude'],
+      'longitude': result.clearCoordinates ? null : item['longitude'],
+    });
+    setState(() => _hasCloudChanges = true);
   }
 
   Future<void> _showMissingFrequentCustomers(
@@ -693,6 +995,7 @@ class _HomeScreenState extends State<HomeScreen> {
           sheets,
           isTonCuocFile: isTonCuoc,
         );
+        await CloudSyncService.instance.markLocalChanged();
         await _loadData();
       } on Exception catch (error) {
         importError = error.toString();
@@ -826,6 +1129,7 @@ class _HomeScreenState extends State<HomeScreen> {
               'ghi_chu': customer['ghi_chu'],
               'latitude': customer['latitude'],
               'longitude': customer['longitude'],
+              'co_thay_doi': 1,
             },
             where: 'user_id = ? AND ma_tb = ?',
             whereArgs: [DbHelper.currentUserId, maTb],
@@ -835,6 +1139,7 @@ class _HomeScreenState extends State<HomeScreen> {
             {
               'hinh_thuc': customer['hinh_thuc'],
               'ghi_chu': customer['ghi_chu'],
+              'co_thay_doi': 1,
             },
             where: 'user_id = ? AND ma_tb = ?',
             whereArgs: [DbHelper.currentUserId, maTb],
@@ -842,6 +1147,7 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         await batch.commit(noResult: true);
       });
+      await CloudSyncService.instance.markLocalChanged();
       await _loadData();
       _showMessage('Đã khôi phục ${customers.length} khách hàng vào Sổ tay.');
     } on FormatException catch (error) {
@@ -913,12 +1219,11 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
-    int tongTienMat = 0;
-    int tongDaGachNoCuoc = 0;
-    int tongDaGachChuaThu = 0;
-    int soDaThuTienMat = 0;
-    int soTacDongHomNay = 0;
-    final today = _todayStr;
+    final tongTienMat = _cashTotal;
+    final tongDaGachNoCuoc = _debtTotal;
+    final tongDaGachChuaThu = _writtenOffTotal;
+    final soDaThuTienMat = _cashCustomerCount;
+    final soTacDongHomNay = _todayActivityCount;
     final areas =
         _allData
             .map((item) => (item['khu_vuc'] ?? '').toString().trim())
@@ -926,24 +1231,6 @@ class _HomeScreenState extends State<HomeScreen> {
             .toSet()
             .toList()
           ..sort();
-
-    for (var r in _allData) {
-      int st = r['trang_thai'] ?? 0;
-      int tien = r['ton_cuoc'] ?? 0;
-      String ngay = (r['ngay_cap_nhat'] ?? '').toString();
-
-      if (st == 1) {
-        tongTienMat += tien;
-        soDaThuTienMat++;
-      } else if (st == 2) {
-        tongDaGachNoCuoc += tien;
-      } else if (st == 3) {
-        tongDaGachChuaThu += tien;
-      }
-      if (st != 0 && ngay == today) {
-        soTacDongHomNay++;
-      }
-    }
 
     return Scaffold(
       appBar: AppBar(
@@ -956,6 +1243,29 @@ class _HomeScreenState extends State<HomeScreen> {
         backgroundColor: const Color(0xFFD32F2F),
         foregroundColor: Colors.white,
         actions: [
+          IconButton(
+            tooltip: 'Đồng bộ Sổ tay với mây',
+            onPressed: _isSyncing ? null : _showCloudSyncDialog,
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Icon(_isSyncing ? Icons.cloud_sync : Icons.cloud_outlined),
+                if (_hasCloudChanges)
+                  Positioned(
+                    right: -2,
+                    top: -2,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: const BoxDecoration(
+                        color: Colors.red,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
           IconButton(
             icon: Icon(
               _isLocating
@@ -992,14 +1302,12 @@ class _HomeScreenState extends State<HomeScreen> {
               if (action == 'renew') {
                 _showRenewalDialog();
               } else if (action == 'quick_assign') {
-                Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const QuickAssignScreen()),
-                );
+                _openQuickAssign();
               } else if (action == 'backup') {
                 _exportNotebookBackup();
               } else if (action == 'restore') {
                 _restoreNotebookBackup();
-              } else {
+              } else if (action == 'sign_out') {
                 _signOut();
               }
             },
@@ -1134,7 +1442,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 suffixIcon: _searchQuery.isNotEmpty
                     ? IconButton(
                         icon: const Icon(Icons.clear),
-                        onPressed: () => _applyFilters(() => _searchQuery = ''),
+                        onPressed: () {
+                          _searchDebounce?.cancel();
+                          _applyFilters(() => _searchQuery = '');
+                        },
                       )
                     : null,
                 isDense: true,
@@ -1143,7 +1454,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   borderRadius: BorderRadius.circular(10),
                 ),
               ),
-              onChanged: (val) => _applyFilters(() => _searchQuery = val),
+              onChanged: _onSearchChanged,
             ),
           ),
 
@@ -1240,297 +1551,22 @@ class _HomeScreenState extends State<HomeScreen> {
                 : ListView.builder(
                     itemCount: _filteredData.length,
                     addAutomaticKeepAlives: false,
-                    itemBuilder: (ctx, idx) {
-                      final item = _filteredData[idx];
-                      final String maTb = (item['ma_tb'] ?? '').toString();
-                      final String sdt = (item['sdt'] ?? '').toString();
-                      final int st = item['trang_thai'] ?? 0;
-                      final String chan = (item['du_kien_chan'] ?? '')
-                          .toString();
-                      final String trangThaiTb = (item['trang_thai_tb'] ?? '')
-                          .toString();
-                      final trangThaiTbItems = trangThaiTb
-                          .split(RegExp(r'[,，]'))
-                          .map((status) => status.trim())
-                          .where((status) => status.isNotEmpty);
-                      final String ht = (item['hinh_thuc'] ?? '').toString();
-                      final String gc = (item['ghi_chu'] ?? '').toString();
-                      final String ngay = (item['ngay_cap_nhat'] ?? '')
-                          .toString();
-                      final String gio = (item['gio_cap_nhat'] ?? '')
-                          .toString();
-                      final distanceMeters = item['_distanceMeters'] as double?;
-
-                      return Card(
-                        margin: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 5,
-                        ),
-                        elevation: 0,
-                        child: Padding(
-                          padding: const EdgeInsets.all(10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Expanded(
-                                    child: Text(
-                                      item['ho_ten'] ?? '',
-                                      style: const TextStyle(
-                                        fontSize: 16,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                  ),
-                                  Text(
-                                    item['_formatted_ton_cuoc'] as String,
-                                    style: const TextStyle(
-                                      fontSize: 17,
-                                      fontWeight: FontWeight.w900,
-                                      color: Color(0xFFD32F2F),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-
-                              // NÚT SAO CHÉP NHANH MÃ ACCOUNT KHÁCH HÀNG
-                              Tooltip(
-                                message: 'Chạm để sao chép mã Account',
-                                child: InkWell(
-                                  onTap: () => _copyText('Account', maTb),
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: Colors.red.shade50,
-                                      borderRadius: BorderRadius.circular(6),
-                                      border: Border.all(
-                                        color: Colors.red.shade200,
-                                      ),
-                                    ),
-                                    child: Row(
-                                      children: [
-                                        const Icon(
-                                          Icons.copy,
-                                          size: 15,
-                                          color: Color(0xFFD32F2F),
-                                        ),
-                                        const SizedBox(width: 5),
-                                        Expanded(
-                                          child: Text(
-                                            'Account: $maTb',
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: const TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.bold,
-                                              color: Color(0xFFD32F2F),
-                                            ),
-                                          ),
-                                        ),
-                                        if (ngay == today &&
-                                            st != 0 &&
-                                            gio.isNotEmpty)
-                                          Text(
-                                            'Hôm nay $gio',
-                                            style: TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w600,
-                                              color: Colors.green.shade800,
-                                            ),
-                                          ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-
-                              const SizedBox(height: 6),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  if (distanceMeters != null)
-                                    _buildBadge(
-                                      _formatDistance(distanceMeters),
-                                      Colors.green.shade700,
-                                    ),
-                                  _buildBadge(
-                                    item['khu_vuc'] ?? '',
-                                    Colors.blueGrey,
-                                  ),
-                                  _buildBadge(
-                                    item['dich_vu'] ?? '',
-                                    Colors.indigo,
-                                  ),
-                                  if (ht.isNotEmpty)
-                                    _buildBadge(
-                                      'HT: $ht',
-                                      Colors.teal.shade700,
-                                    ),
-                                  if (chan.isNotEmpty)
-                                    _buildBadge(
-                                      'Chặn ngày $chan',
-                                      Colors.red.shade700,
-                                    ),
-                                  for (final status in trangThaiTbItems)
-                                    _buildBadge(
-                                      status,
-                                      status.toLowerCase().contains('chặn') ||
-                                              status.toLowerCase().contains(
-                                                'ngưng',
-                                              )
-                                          ? Colors.red.shade700
-                                          : Colors.green.shade700,
-                                    ),
-                                  if (sdt.isNotEmpty)
-                                    InkWell(
-                                      onTap: () => _copyText('SĐT', sdt),
-                                      borderRadius: BorderRadius.circular(4),
-                                      child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 6,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Colors.grey.shade800
-                                              .withValues(alpha: 0.12),
-                                          borderRadius: BorderRadius.circular(
-                                            4,
-                                          ),
-                                        ),
-                                        child: Row(
-                                          mainAxisSize: MainAxisSize.min,
-                                          children: [
-                                            Icon(
-                                              Icons.copy,
-                                              size: 12,
-                                              color: Colors.grey.shade800,
-                                            ),
-                                            const SizedBox(width: 4),
-                                            Text(
-                                              'SĐT: $sdt',
-                                              style: TextStyle(
-                                                fontSize: 11.5,
-                                                fontWeight: FontWeight.w600,
-                                                color: Colors.grey.shade800,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                'Đ/c: ${item['dia_chi']}',
-                                style: const TextStyle(
-                                  fontSize: 13.5,
-                                  color: Colors.black87,
-                                ),
-                              ),
-                              if (gc.isNotEmpty)
-                                Container(
-                                  margin: const EdgeInsets.only(top: 4),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.amber.shade100,
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.sticky_note_2_outlined,
-                                        size: 16,
-                                        color: Colors.brown,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Expanded(
-                                        child: Text(
-                                          'Ghi chú: $gc',
-                                          style: const TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              const SizedBox(height: 8),
-                              // HÀNG NÚT BẤM TRẠNG THÁI 1 CHẠM
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 4,
-                                children: [
-                                  _buildActionBtn(
-                                    maTb,
-                                    1,
-                                    st,
-                                    'Tiền mặt',
-                                    Colors.green,
-                                  ),
-                                  _buildActionBtn(
-                                    maTb,
-                                    2,
-                                    st,
-                                    'Đã gạch nợ cước',
-                                    Colors.blue,
-                                  ),
-                                  _buildActionBtn(
-                                    maTb,
-                                    3,
-                                    st,
-                                    'Gạch chưa thu',
-                                    Colors.orange.shade800,
-                                  ),
-                                  _buildActionBtn(
-                                    maTb,
-                                    4,
-                                    st,
-                                    'Hẹn lại',
-                                    Colors.purple,
-                                  ),
-                                  IconButton(
-                                    icon: Icon(
-                                      item['latitude'] != null &&
-                                              item['longitude'] != null
-                                          ? Icons.location_on
-                                          : Icons.location_on_outlined,
-                                      color:
-                                          item['latitude'] != null &&
-                                              item['longitude'] != null
-                                          ? Colors.green.shade700
-                                          : Colors.black54,
-                                    ),
-                                    tooltip: 'Lưu vị trí GPS tại nhà khách',
-                                    onPressed: () =>
-                                        _saveCustomerLocation(item),
-                                  ),
-                                  IconButton(
-                                    icon: const Icon(
-                                      Icons.edit_note,
-                                      color: Colors.black54,
-                                    ),
-                                    tooltip: 'Sửa Hình thức / Ghi chú',
-                                    onPressed: () => _editNoteAndMethod(item),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
+                    itemBuilder: (context, index) {
+                      final customer = _filteredData[index];
+                      final distance = customer['_distanceMeters'] as double?;
+                      final account = customer['ma_tb'].toString();
+                      return CustomerCard(
+                        customer: customer,
+                        today: _todayStr,
+                        distanceLabel: distance == null
+                            ? null
+                            : _formatDistance(distance),
+                        onCopyAccount: () => _copyText('Account', account),
+                        onPhone: () => _showPhoneActions(customer),
+                        onStatus: (status) => _updateStatus(account, status),
+                        onSaveLocation: () => _saveCustomerLocation(customer),
+                        onOpenMaps: () => _openCustomerMaps(customer),
+                        onEdit: () => _editNoteAndMethod(customer),
                       );
                     },
                   ),
@@ -1570,24 +1606,6 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildBadge(String text, Color color) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(4),
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: FontWeight.w600,
-          color: color,
-        ),
-      ),
-    );
-  }
-
   Widget _buildStatusFilterChip(
     int statusVal,
     String label, {
@@ -1609,32 +1627,121 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
 
-  Widget _buildActionBtn(
-    String maTb,
-    int targetStatus,
-    int currentStatus,
-    String label,
-    Color color,
-  ) {
-    final bool isSelected = currentStatus == targetStatus;
-    return InkWell(
-      onTap: () => _updateStatus(maTb, isSelected ? 0 : targetStatus),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
-          color: isSelected ? color : Colors.grey.shade200,
-          borderRadius: BorderRadius.circular(6),
-        ),
-        child: Text(
-          label,
-          style: TextStyle(
-            fontSize: 11.5,
-            fontWeight: FontWeight.bold,
-            color: isSelected ? Colors.white : Colors.black87,
-          ),
+enum _CloudSyncAction { upload, download }
+
+class _CloudSyncRequest {
+  const _CloudSyncRequest({required this.action, required this.merge});
+
+  final _CloudSyncAction action;
+  final bool merge;
+}
+
+class _CloudSyncDialog extends StatefulWidget {
+  const _CloudSyncDialog({required this.snapshot});
+
+  final CloudSyncSnapshot snapshot;
+
+  @override
+  State<_CloudSyncDialog> createState() => _CloudSyncDialogState();
+}
+
+class _CloudSyncDialogState extends State<_CloudSyncDialog> {
+  bool _merge = true;
+
+  String _formatDateTime(DateTime? value) {
+    if (value == null) return 'Chưa ghi nhận';
+    return DateFormat('dd/MM/yyyy HH:mm').format(value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final snapshot = widget.snapshot;
+    return AlertDialog(
+      title: const Text('So sánh dữ liệu đồng bộ'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Máy: ${snapshot.localCustomerCount} khách\n'
+              'Cập nhật: ${_formatDateTime(snapshot.localUpdatedAt)}',
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'Mây: ${snapshot.cloudCustomerCount} khách\n'
+              'Cập nhật: ${_formatDateTime(snapshot.cloudUpdatedAt)}',
+            ),
+            if (snapshot.hasPendingChanges) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Máy có thay đổi chưa đẩy lên mây.',
+                style: TextStyle(
+                  color: Colors.red,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+            const Divider(height: 24),
+            const Text(
+              'Khi tải về:',
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            Wrap(
+              spacing: 8,
+              children: [
+                ChoiceChip(
+                  label: const Text('Gộp (Merge)'),
+                  selected: _merge,
+                  onSelected: (_) => setState(() => _merge = true),
+                ),
+                ChoiceChip(
+                  label: const Text('Thay thế Sổ tay'),
+                  selected: !_merge,
+                  onSelected: (_) => setState(() => _merge = false),
+                ),
+              ],
+            ),
+            Text(
+              _merge
+                  ? 'Chỉ thêm/cập nhật mã có trên mây; giữ nguyên khách khác.'
+                  : 'Xóa các mục Sổ tay không có trên mây trước khi tải.',
+            ),
+            if (snapshot.localCustomerCount == 0)
+              const Text(
+                'Không thể đẩy lên mây vì máy chưa có khách hàng.',
+                style: TextStyle(color: Colors.red),
+              ),
+          ],
         ),
       ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Hủy'),
+        ),
+        OutlinedButton(
+          onPressed: snapshot.localCustomerCount == 0
+              ? null
+              : () => Navigator.pop(
+                  context,
+                  _CloudSyncRequest(
+                    action: _CloudSyncAction.upload,
+                    merge: true,
+                  ),
+                ),
+          child: const Text('Đẩy lên mây'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(
+            context,
+            _CloudSyncRequest(action: _CloudSyncAction.download, merge: _merge),
+          ),
+          child: const Text('Tải về'),
+        ),
+      ],
     );
   }
 }

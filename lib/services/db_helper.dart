@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'package:path/path.dart' as p;
 import 'package:sqflite/sqflite.dart';
 
+import 'search_normalizer.dart';
+
 class ImportResult {
   const ImportResult({
     required this.processedCount,
@@ -273,6 +275,7 @@ class DbHelper {
         ghi_chu TEXT,
         latitude REAL,
         longitude REAL,
+        co_thay_doi INTEGER DEFAULT 0,
         PRIMARY KEY (user_id, ma_tb)
       )
     ''');
@@ -280,10 +283,10 @@ class DbHelper {
       '''
       INSERT INTO so_tay_khach_hang_v5 (
         user_id, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc,
-        khu_vuc, hinh_thuc, ghi_chu, latitude, longitude
+        khu_vuc, hinh_thuc, ghi_chu, latitude, longitude, co_thay_doi
       )
       SELECT ?, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc,
-             khu_vuc, hinh_thuc, ghi_chu, latitude, longitude
+             khu_vuc, hinh_thuc, ghi_chu, latitude, longitude, co_thay_doi
       FROM so_tay_khach_hang
       ''',
       [_legacyUserId],
@@ -313,6 +316,7 @@ class DbHelper {
         ngay_cap_nhat TEXT,
         gio_cap_nhat TEXT,
         con_ton_cuoc INTEGER DEFAULT 1,
+        co_thay_doi INTEGER DEFAULT 0,
         PRIMARY KEY (user_id, ma_tb)
       )
     ''');
@@ -321,12 +325,13 @@ class DbHelper {
       INSERT INTO khach_hang_v5 (
         user_id, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc,
         khu_vuc, hinh_thuc, ghi_chu, dau_ky, ton_cuoc, du_kien_chan,
-        trang_thai_tb, trang_thai, ngay_cap_nhat, gio_cap_nhat, con_ton_cuoc
+        trang_thai_tb, trang_thai, ngay_cap_nhat, gio_cap_nhat, con_ton_cuoc,
+        co_thay_doi
       )
       SELECT ?, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc,
              khu_vuc, hinh_thuc, ghi_chu, dau_ky, ton_cuoc, du_kien_chan,
              trang_thai_tb, trang_thai, ngay_cap_nhat, gio_cap_nhat,
-             con_ton_cuoc
+             con_ton_cuoc, co_thay_doi
       FROM khach_hang
       ''',
       [_legacyUserId],
@@ -359,6 +364,86 @@ class DbHelper {
           where: 'user_id = ? AND ma_tb = ?',
           whereArgs: [userId, maTb],
         );
+      }
+      await batch.commit(noResult: true);
+    });
+  }
+
+  static Future<void> applySyncedNotebookRecords(
+    Iterable<Map<String, dynamic>> customers, {
+    required bool merge,
+  }) async {
+    final userId = currentUserId;
+    final database = await db;
+    await database.transaction((transaction) async {
+      if (!merge) {
+        await transaction.delete(
+          'so_tay_khach_hang',
+          where: 'user_id = ?',
+          whereArgs: [userId],
+        );
+      }
+
+      final batch = transaction.batch();
+      for (final customer in customers) {
+        final account = (customer['ma_tb'] ?? '').toString().trim();
+        if (account.isEmpty) continue;
+        const synchronizedFields = [
+          'ho_ten',
+          'dia_chi',
+          'sdt',
+          'dich_vu',
+          'to_thu_goc',
+          'khu_vuc',
+          'hinh_thuc',
+          'ghi_chu',
+          'latitude',
+          'longitude',
+        ];
+        final incomingFields = <String, Object?>{
+          for (final field in synchronizedFields)
+            if (customer.containsKey(field))
+              field:
+                  customer[field] ??
+                  (field == 'latitude' || field == 'longitude' ? null : ''),
+        };
+        final notebookRecord = {
+          'user_id': userId,
+          'ma_tb': account,
+          'co_thay_doi': 0,
+          ...incomingFields,
+        };
+        final currentFields = Map<String, Object?>.fromEntries(
+          incomingFields.entries.where(
+            (entry) => entry.key != 'latitude' && entry.key != 'longitude',
+          ),
+        );
+        if (merge) {
+          batch.insert('so_tay_khach_hang', {
+            'user_id': userId,
+            'ma_tb': account,
+          }, conflictAlgorithm: ConflictAlgorithm.ignore);
+          batch.update(
+            'so_tay_khach_hang',
+            {...incomingFields, 'co_thay_doi': 0},
+            where: 'user_id = ? AND ma_tb = ?',
+            whereArgs: [userId, account],
+          );
+        } else {
+          batch.insert(
+            'so_tay_khach_hang',
+            notebookRecord,
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        if (currentFields.isNotEmpty) {
+          batch.update(
+            'khach_hang',
+            {...currentFields, 'co_thay_doi': 0},
+            where: 'user_id = ? AND ma_tb = ?',
+            whereArgs: [userId, account],
+          );
+        }
       }
       await batch.commit(noResult: true);
     });
@@ -415,7 +500,7 @@ class DbHelper {
   }
 
   static String normalizeArea(String raw) {
-    var area = raw.trim();
+    var area = raw.trim().replaceAll(RegExp(r'\s+'), ' ');
     final hyphenIndex = area.indexOf('-');
     if (hyphenIndex >= 0) {
       area = area.substring(0, hyphenIndex).trim();
@@ -429,8 +514,134 @@ class DbHelper {
           '',
         )
         .replaceAll(RegExp(r'[,;/]+$'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
         .trim();
     return area.isEmpty ? 'Khác' : area;
+  }
+
+  static Map<String, String> buildAreaMapping(Iterable<String> rawAreas) {
+    final cleanedByRaw = <String, String>{
+      for (final raw in rawAreas) raw: normalizeArea(raw),
+    };
+    final uniqueAreas = cleanedByRaw.values
+        .where((area) => area != 'Khác')
+        .toSet()
+        .toList();
+    final prefixMapping = _collapseAreaPrefixes(uniqueAreas);
+    final prefixAreas = prefixMapping.values.toSet();
+    final suffixMapping = _removeCommonAreaSuffix(prefixAreas);
+    final afterSuffix = <String>{
+      for (final area in prefixAreas)
+        suffixMapping[normalizeSearchText(area)] ?? area,
+    };
+    final finalPrefixMapping = _collapseAreaPrefixes(afterSuffix);
+
+    final result = <String, String>{};
+    for (final entry in cleanedByRaw.entries) {
+      if (entry.value == 'Khác') {
+        result[entry.key] = 'Khác';
+        continue;
+      }
+      final prefixArea =
+          prefixMapping[normalizeSearchText(entry.value)] ?? entry.value;
+      final area = suffixMapping[normalizeSearchText(prefixArea)] ?? prefixArea;
+      result[entry.key] = finalPrefixMapping[normalizeSearchText(area)] ?? area;
+    }
+    return result;
+  }
+
+  static Map<String, String> _collapseAreaPrefixes(Iterable<String> areas) {
+    final preferredNames = <String, String>{};
+    for (final area in areas) {
+      final normalized = normalizeSearchText(area);
+      if (normalized.isEmpty || normalized == 'khac') continue;
+      final existing = preferredNames[normalized];
+      if (existing == null ||
+          _areaSpellingScore(area) > _areaSpellingScore(existing)) {
+        preferredNames[normalized] = area;
+      }
+    }
+
+    final orderedKeys = preferredNames.keys.toList()
+      ..sort((a, b) {
+        final wordCount = a.split(' ').length.compareTo(b.split(' ').length);
+        if (wordCount != 0) return wordCount;
+        final length = a.length.compareTo(b.length);
+        return length != 0 ? length : a.compareTo(b);
+      });
+    final canonicalKeys = <String>[];
+    final mapping = <String, String>{};
+
+    for (final key in orderedKeys) {
+      String? matchedKey;
+      for (final shorterKey in canonicalKeys) {
+        if (key == shorterKey || key.startsWith('$shorterKey ')) {
+          matchedKey = shorterKey;
+          break;
+        }
+      }
+      if (matchedKey == null) {
+        canonicalKeys.add(key);
+        mapping[key] = preferredNames[key]!;
+      } else {
+        mapping[key] = mapping[matchedKey]!;
+      }
+    }
+    return mapping;
+  }
+
+  static int _areaSpellingScore(String area) {
+    return area.split('').where((character) {
+      return normalizeSearchText(character) != character.toLowerCase();
+    }).length;
+  }
+
+  static Map<String, String> _removeCommonAreaSuffix(Iterable<String> areas) {
+    final uniqueAreas = areas.where((area) => area != 'Khác').toSet().toList();
+    if (uniqueAreas.length < 3) return const {};
+
+    final suffixCounts = <String, Set<String>>{};
+    for (final area in uniqueAreas) {
+      final words = normalizeSearchText(area).split(' ');
+      for (var start = 1; start < words.length - 1; start++) {
+        final suffix = words.sublist(start).join(' ');
+        suffixCounts.putIfAbsent(suffix, () => <String>{}).add(area);
+      }
+    }
+
+    final minimumMatches = (uniqueAreas.length * 0.6).ceil();
+    final candidates =
+        suffixCounts.entries
+            .where((entry) => entry.value.length >= minimumMatches)
+            .toList()
+          ..sort((a, b) {
+            final wordCount = b.key
+                .split(' ')
+                .length
+                .compareTo(a.key.split(' ').length);
+            if (wordCount != 0) return wordCount;
+            return b.value.length.compareTo(a.value.length);
+          });
+    if (candidates.isEmpty) return const {};
+
+    final suffix = candidates.first.key;
+    final suffixWordCount = suffix.split(' ').length;
+    final mapping = <String, String>{};
+    for (final area in uniqueAreas) {
+      final words = area.trim().split(RegExp(r'\s+'));
+      final normalizedWords = normalizeSearchText(area).split(' ');
+      if (normalizedWords.length <= suffixWordCount ||
+          normalizedWords
+                  .skip(normalizedWords.length - suffixWordCount)
+                  .join(' ') !=
+              suffix) {
+        continue;
+      }
+      mapping[normalizeSearchText(area)] = words
+          .take(words.length - suffixWordCount)
+          .join(' ');
+    }
+    return mapping;
   }
 
   static String encodeNotebookBackup(Iterable<Map<String, dynamic>> customers) {
@@ -584,6 +795,44 @@ class DbHelper {
         r['ma_tb'].toString(): Map<String, dynamic>.from(r),
     };
 
+    final rawAreas = <String>[];
+    final areaColumnBySheet = <int, int>{};
+    for (var sheetIndex = 0; sheetIndex < sheets.length; sheetIndex++) {
+      final rows = sheets[sheetIndex];
+      var headerRowIndex = -1;
+      for (
+        var rowIndex = 0;
+        rowIndex < rows.length && rowIndex < 10;
+        rowIndex++
+      ) {
+        final line = rows[rowIndex].join(' ').toLowerCase();
+        if (line.contains('số thuê bao') || line.contains('mã account')) {
+          headerRowIndex = rowIndex;
+          break;
+        }
+      }
+      if (headerRowIndex < 0) continue;
+
+      final headers = rows[headerRowIndex]
+          .map((value) => value.trim())
+          .toList();
+      final areaColumn = headers.indexWhere((header) => header == 'Tổ thu');
+      areaColumnBySheet[sheetIndex] = areaColumn;
+      if (areaColumn < 0) continue;
+
+      for (
+        var rowIndex = headerRowIndex + 1;
+        rowIndex < rows.length;
+        rowIndex++
+      ) {
+        final row = rows[rowIndex];
+        if (row.length <= areaColumn) continue;
+        final rawArea = row[areaColumn].trim();
+        if (rawArea.isNotEmpty) rawAreas.add(rawArea);
+      }
+    }
+    final areaMapping = buildAreaMapping(rawAreas);
+
     int totalProcessed = 0;
     Set<String> accountsInLastSheet = {};
     bool hasLastSheetWithAccountColumn = false;
@@ -616,7 +865,7 @@ class DbHelper {
       );
       int idxDauKy = headers.indexWhere((h) => h.contains('Đầu kỳ'));
       int idxTonCuoc = headers.indexWhere((h) => h.contains('Tồn cước'));
-      int idxToThu = headers.indexWhere((h) => h == 'Tổ thu');
+      int idxToThu = areaColumnBySheet[sIdx] ?? -1;
       int idxChan = headers.indexWhere((h) => h.contains('Dự kiến chặn'));
       int idxHinhThuc = headers.indexWhere((h) => h.contains('Hinh Thuc'));
       int idxGhiChu = headers.indexWhere(
@@ -670,7 +919,7 @@ class DbHelper {
             idxToThu != -1 && r.length > idxToThu && r[idxToThu].isNotEmpty
             ? r[idxToThu].trim()
             : (oldCurrent?['to_thu_goc'] ?? oldSoTay?['to_thu_goc'] ?? '');
-        String khuVuc = normalizeArea(toThuGoc);
+        String khuVuc = areaMapping[toThuGoc] ?? normalizeArea(toThuGoc);
 
         int dauKy = idxDauKy != -1 && r.length > idxDauKy
             ? cleanAmount(r[idxDauKy])

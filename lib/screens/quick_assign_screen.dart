@@ -4,11 +4,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/db_helper.dart';
+import '../services/cloud_sync_service.dart';
 import '../services/excel_parser.dart';
-import 'home_screen.dart';
 
 class QuickAssignScreen extends StatefulWidget {
-  const QuickAssignScreen({super.key});
+  const QuickAssignScreen({super.key, this.onFinished});
+
+  final VoidCallback? onFinished;
 
   @override
   State<QuickAssignScreen> createState() => _QuickAssignScreenState();
@@ -42,6 +44,7 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
         sheets,
         isTonCuocFile: false,
       );
+      await CloudSyncService.instance.markLocalChanged();
       await _loadCustomers(result.importedAccounts);
     } on Exception catch (error) {
       if (mounted) {
@@ -98,6 +101,7 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
       account: customer['ma_tb'].toString(),
       method: method,
     );
+    await CloudSyncService.instance.markLocalChanged();
     setState(() {
       customer['hinh_thuc'] = method;
     });
@@ -187,12 +191,12 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
                       const SizedBox(height: 10),
                       FilledButton.icon(
                         onPressed: () {
-                          Navigator.of(context).pushAndRemoveUntil(
-                            MaterialPageRoute(
-                              builder: (_) => const HomeScreen(),
-                            ),
-                            (_) => false,
-                          );
+                          final onFinished = widget.onFinished;
+                          if (onFinished != null) {
+                            onFinished();
+                          } else {
+                            Navigator.of(context).pop(true);
+                          }
                         },
                         icon: const Icon(Icons.check_circle),
                         label: const Text('Hoàn tất & Đi thu cước'),
