@@ -1,5 +1,5 @@
 name: app_thu_cuoc
-description: Ứng dụng hỗ trợ thu cước thực địa Offline.
+description: Ứng dụng Thu cước nhanh hỗ trợ thu cước thực địa offline.
 publish_to: 'none'
 version: 1.0.0+1
 
@@ -35,3 +35,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/branding/thu_cuoc_nhanh.png

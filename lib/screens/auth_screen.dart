@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../services/auth_license_service.dart';
+import '../theme/app_theme.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -131,143 +132,183 @@ class _AuthScreenState extends State<AuthScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      body: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(24),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Form(
-              key: _formKey,
-              child: AutofillGroup(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    const Icon(Icons.receipt_long, size: 56),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Quản Lý Thu Cước',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.headlineSmall,
-                    ),
-                    const SizedBox(height: 8),
-                    Text(
-                      _isCreatingAccount
-                          ? 'Tạo tài khoản để bắt đầu'
-                          : 'Đăng nhập để tiếp tục',
-                      textAlign: TextAlign.center,
-                    ),
-                    const SizedBox(height: 24),
-                    if (_isCreatingAccount) ...[
+      backgroundColor: Colors.white,
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Form(
+                key: _formKey,
+                child: AutofillGroup(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: Container(
+                          width: 76,
+                          height: 76,
+                          decoration: BoxDecoration(
+                            color: AppColors.primaryLight,
+                            borderRadius: BorderRadius.circular(22),
+                          ),
+                          child: const Icon(
+                            Icons.receipt_long_rounded,
+                            size: 40,
+                            color: AppColors.primary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+                      const Text(
+                        'Thu cước nhanh',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.w800,
+                          color: AppColors.textPrimary,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _isCreatingAccount
+                            ? 'Tạo tài khoản để bắt đầu'
+                            : 'Đăng nhập để tiếp tục',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 14,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                      const SizedBox(height: 32),
+                      if (_isCreatingAccount) ...[
+                        TextFormField(
+                          controller: _fullNameController,
+                          textCapitalization: TextCapitalization.words,
+                          autofillHints: const [AutofillHints.name],
+                          decoration: const InputDecoration(
+                            hintText: 'Họ và tên',
+                            prefixIcon: Icon(
+                              Icons.person_outline,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                          validator: (value) {
+                            if (_isCreatingAccount &&
+                                (value?.trim().isEmpty ?? true)) {
+                              return 'Nhập họ và tên.';
+                            }
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 14),
+                      ],
                       TextFormField(
-                        controller: _fullNameController,
-                        textCapitalization: TextCapitalization.words,
-                        autofillHints: const [AutofillHints.name],
+                        controller: _emailController,
+                        keyboardType: TextInputType.emailAddress,
+                        autofillHints: const [AutofillHints.username],
                         decoration: const InputDecoration(
-                          labelText: 'Họ và tên',
-                          border: OutlineInputBorder(),
+                          hintText: 'Email',
+                          prefixIcon: Icon(
+                            Icons.email_outlined,
+                            color: AppColors.textSecondary,
+                          ),
                         ),
                         validator: (value) {
-                          if (_isCreatingAccount &&
-                              (value?.trim().isEmpty ?? true)) {
-                            return 'Nhập họ và tên.';
+                          final email = value?.trim() ?? '';
+                          if (email.isEmpty || !email.contains('@')) {
+                            return 'Nhập địa chỉ email hợp lệ.';
                           }
                           return null;
                         },
                       ),
-                      const SizedBox(height: 12),
-                    ],
-                    TextFormField(
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
-                      autofillHints: const [AutofillHints.username],
-                      decoration: const InputDecoration(
-                        labelText: 'Email',
-                        border: OutlineInputBorder(),
-                      ),
-                      validator: (value) {
-                        final email = value?.trim() ?? '';
-                        if (email.isEmpty || !email.contains('@')) {
-                          return 'Nhập địa chỉ email hợp lệ.';
-                        }
-                        return null;
-                      },
-                    ),
-                    const SizedBox(height: 12),
-                    TextFormField(
-                      controller: _passwordController,
-                      obscureText: _obscurePassword,
-                      autofillHints: [
-                        _isCreatingAccount
-                            ? AutofillHints.newPassword
-                            : AutofillHints.password,
-                      ],
-                      decoration: InputDecoration(
-                        labelText: 'Mật khẩu',
-                        border: const OutlineInputBorder(),
-                        suffixIcon: IconButton(
-                          onPressed: () => setState(
-                            () => _obscurePassword = !_obscurePassword,
+                      const SizedBox(height: 14),
+                      TextFormField(
+                        controller: _passwordController,
+                        obscureText: _obscurePassword,
+                        autofillHints: [
+                          _isCreatingAccount
+                              ? AutofillHints.newPassword
+                              : AutofillHints.password,
+                        ],
+                        decoration: InputDecoration(
+                          hintText: 'Mật khẩu',
+                          prefixIcon: const Icon(
+                            Icons.lock_outline,
+                            color: AppColors.textSecondary,
                           ),
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility
-                                : Icons.visibility_off,
-                          ),
-                        ),
-                      ),
-                      validator: (value) {
-                        final password = value ?? '';
-                        if (password.isEmpty) return 'Nhập mật khẩu.';
-                        if (_isCreatingAccount && password.length < 6) {
-                          return 'Mật khẩu cần có ít nhất 6 ký tự.';
-                        }
-                        return null;
-                      },
-                      onFieldSubmitted: (_) => _submit(),
-                    ),
-                    if (_errorMessage != null) ...[
-                      const SizedBox(height: 12),
-                      Text(
-                        _errorMessage!,
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.error,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 20),
-                    FilledButton(
-                      onPressed: _isSubmitting ? null : _submit,
-                      child: _isSubmitting
-                          ? const SizedBox(
-                              height: 20,
-                              width: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(
-                              _isCreatingAccount
-                                  ? 'Tạo tài khoản'
-                                  : 'Đăng nhập',
+                          suffixIcon: IconButton(
+                            onPressed: () => setState(
+                              () => _obscurePassword = !_obscurePassword,
                             ),
-                    ),
-                    if (!_isCreatingAccount)
+                            icon: Icon(
+                              _obscurePassword
+                                  ? Icons.visibility_off
+                                  : Icons.visibility,
+                            ),
+                          ),
+                        ),
+                        validator: (value) {
+                          final password = value ?? '';
+                          if (password.isEmpty) return 'Nhập mật khẩu.';
+                          if (_isCreatingAccount && password.length < 6) {
+                            return 'Mật khẩu cần có ít nhất 6 ký tự.';
+                          }
+                          return null;
+                        },
+                        onFieldSubmitted: (_) => _submit(),
+                      ),
+                      if (_errorMessage != null) ...[
+                        const SizedBox(height: 12),
+                        Text(
+                          _errorMessage!,
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                      ],
+                      const SizedBox(height: 24),
+                      ElevatedButton(
+                        onPressed: _isSubmitting ? null : _submit,
+                        child: _isSubmitting
+                            ? const SizedBox(
+                                height: 20,
+                                width: 20,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              )
+                            : Text(
+                                _isCreatingAccount
+                                    ? 'Tạo tài khoản'
+                                    : 'Đăng nhập',
+                              ),
+                      ),
+                      if (!_isCreatingAccount)
+                        TextButton(
+                          onPressed: _isSubmitting ? null : _sendPasswordReset,
+                          child: const Text(
+                            'Quên mật khẩu?',
+                            style: TextStyle(color: AppColors.primary),
+                          ),
+                        ),
                       TextButton(
-                        onPressed: _isSubmitting ? null : _sendPasswordReset,
-                        child: const Text('Quên mật khẩu?'),
+                        onPressed: _isSubmitting
+                            ? null
+                            : () => setState(() {
+                                _isCreatingAccount = !_isCreatingAccount;
+                                _errorMessage = null;
+                              }),
+                        child: Text(
+                          _isCreatingAccount
+                              ? 'Đã có tài khoản? Đăng nhập'
+                              : 'Chưa có tài khoản? Tạo tài khoản',
+                        ),
                       ),
-                    TextButton(
-                      onPressed: _isSubmitting
-                          ? null
-                          : () => setState(() {
-                              _isCreatingAccount = !_isCreatingAccount;
-                              _errorMessage = null;
-                            }),
-                      child: Text(
-                        _isCreatingAccount
-                            ? 'Đã có tài khoản? Đăng nhập'
-                            : 'Chưa có tài khoản? Tạo tài khoản',
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),

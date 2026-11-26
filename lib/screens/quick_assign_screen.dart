@@ -3,9 +3,10 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../services/db_helper.dart';
 import '../services/cloud_sync_service.dart';
+import '../services/db_helper.dart';
 import '../services/excel_parser.dart';
+import '../theme/app_theme.dart';
 
 class QuickAssignScreen extends StatefulWidget {
   const QuickAssignScreen({super.key, this.onFinished});
@@ -19,22 +20,25 @@ class QuickAssignScreen extends StatefulWidget {
 class _QuickAssignScreenState extends State<QuickAssignScreen> {
   static const methods = ['TT', 'CK', 'HD', 'IN HÓA ĐƠN', 'TTT'];
 
-  bool _isImported = false;
+  int _currentStep = 0;
   bool _isLoading = false;
+  bool _onlyUntagged = false;
   String _search = '';
   String _selectedArea = 'Tất cả';
   List<Map<String, dynamic>> _customers = [];
+  final Set<String> _savingAccounts = {};
 
   Future<void> _pickAndImport() async {
-    final selectedFile = await FilePicker.pickFile(
-      type: FileType.custom,
-      allowedExtensions: ['xlsx', 'csv'],
-    );
-    if (selectedFile == null) return;
-    if (!mounted) return;
+    if (_isLoading) return;
     setState(() => _isLoading = true);
 
     try {
+      final selectedFile = await FilePicker.pickFile(
+        type: FileType.custom,
+        allowedExtensions: ['xlsx', 'csv'],
+      );
+      if (selectedFile == null || !mounted) return;
+
       final Uint8List bytes = await selectedFile.readAsBytes();
       final sheets = await ExcelParser.parseFileToSheets(
         selectedFile.name,
@@ -75,7 +79,7 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
     if (!mounted) return;
     setState(() {
       _customers = customers;
-      _isImported = true;
+      _currentStep = 1;
     });
   }
 
@@ -88,6 +92,8 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
     return _customers.where((customer) {
       final area = (customer['khu_vuc'] ?? '').toString();
       if (_selectedArea != 'Tất cả' && area != _selectedArea) return false;
+      final method = (customer['hinh_thuc'] ?? '').toString();
+      if (_onlyUntagged && method.isNotEmpty) return false;
       if (query.isEmpty) return true;
       final text =
           '${customer['ho_ten']} ${customer['ma_tb']} ${customer['dia_chi']} ${customer['ghi_chu']}'
@@ -97,14 +103,56 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
   }
 
   Future<void> _assign(Map<String, dynamic> customer, String method) async {
-    await DbHelper.assignQuickMethod(
-      account: customer['ma_tb'].toString(),
-      method: method,
-    );
-    await CloudSyncService.instance.markLocalChanged();
+    final account = customer['ma_tb'].toString();
+    if (_savingAccounts.contains(account)) return;
+    final previousMethod = customer['hinh_thuc'];
     setState(() {
+      _savingAccounts.add(account);
       customer['hinh_thuc'] = method;
     });
+
+    try {
+      await DbHelper.assignQuickMethod(account: account, method: method);
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(() => customer['hinh_thuc'] = previousMethod);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không thể lưu hình thức thu: $error')),
+        );
+      }
+      return;
+    } finally {
+      if (mounted) setState(() => _savingAccounts.remove(account));
+    }
+
+    try {
+      await CloudSyncService.instance.markLocalChanged();
+    } on Exception catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Đã lưu trên máy nhưng không thể đánh dấu đồng bộ: $error',
+            ),
+          ),
+        );
+      }
+    }
+  }
+
+  void _finish() {
+    final onFinished = widget.onFinished;
+    if (onFinished != null) {
+      onFinished();
+    } else {
+      Navigator.of(context).pop(true);
+    }
+  }
+
+  int _countMethod(String method) {
+    return _customers
+        .where((customer) => customer['hinh_thuc'] == method)
+        .length;
   }
 
   @override
@@ -118,38 +166,148 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
           ..sort();
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Gắn nhanh hình thức'),
-        backgroundColor: const Color(0xFFD32F2F),
-        foregroundColor: Colors.white,
+      appBar: AppBar(title: const Text('Gắn nhanh hình thức')),
+      body: Column(
+        children: [
+          _buildStepperHeader(),
+          Expanded(
+            child: _currentStep == 0
+                ? _buildStep1Upload()
+                : _currentStep == 1
+                ? _buildStep2Tagging(areas)
+                : _buildStep3Done(),
+          ),
+        ],
       ),
-      body: !_isImported
-          ? Center(
-              child: Padding(
-                padding: const EdgeInsets.all(24),
+    );
+  }
+
+  Widget _buildStepperHeader() {
+    const steps = ['Chọn file', 'Gắn hình thức', 'Hoàn tất'];
+    return Container(
+      color: Colors.white,
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 12),
+      child: Row(
+        children: [
+          for (var index = 0; index < steps.length; index++) ...[
+            Expanded(
+              child: Row(
+                children: [
+                  CircleAvatar(
+                    radius: 13,
+                    backgroundColor: index < _currentStep
+                        ? AppColors.success
+                        : index == _currentStep
+                        ? AppColors.primary
+                        : AppColors.border,
+                    child: index < _currentStep
+                        ? const Icon(Icons.check, size: 15, color: Colors.white)
+                        : Text(
+                            '${index + 1}',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                              color: index == _currentStep
+                                  ? Colors.white
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      steps[index],
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: index == _currentStep
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: index == _currentStep
+                            ? AppColors.textPrimary
+                            : AppColors.textSecondary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (index < steps.length - 1)
+              const Icon(
+                Icons.chevron_right,
+                size: 16,
+                color: AppColors.border,
+              ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStep1Upload() {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(20),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  vertical: 32,
+                  horizontal: 20,
+                ),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.border, width: 1.5),
+                ),
                 child: Column(
-                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
-                      Icons.upload_file,
-                      size: 72,
-                      color: Color(0xFFD32F2F),
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: const BoxDecoration(
+                        color: AppColors.primaryLight,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.upload_file_rounded,
+                        size: 34,
+                        color: AppColors.primary,
+                      ),
                     ),
                     const SizedBox(height: 16),
                     const Text(
-                      'Bước 1: Chọn file Đầu kỳ',
+                      'Chọn file Đầu kỳ',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
-                        fontSize: 20,
-                        fontWeight: FontWeight.bold,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
                       ),
                     ),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     const Text(
-                      'Hỗ trợ file .xlsx hoặc .csv',
+                      'Tải lên danh sách thuê bao để gắn nhanh hình thức thu',
                       textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: AppColors.textSecondary,
+                      ),
                     ),
-                    const SizedBox(height: 20),
-                    FilledButton.icon(
+                    const SizedBox(height: 12),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        _fileTypeBadge('.XLSX'),
+                        const SizedBox(width: 8),
+                        _fileTypeBadge('.CSV'),
+                      ],
+                    ),
+                    const SizedBox(height: 24),
+                    ElevatedButton.icon(
                       onPressed: _isLoading ? null : _pickAndImport,
                       icon: _isLoading
                           ? const SizedBox(
@@ -160,141 +318,393 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
                                 color: Colors.white,
                               ),
                             )
-                          : const Icon(Icons.folder_open),
+                          : const Icon(Icons.folder_open_rounded, size: 20),
                       label: Text(
-                        _isLoading ? 'Đang nạp...' : 'Chọn file Đầu kỳ',
+                        _isLoading ? 'Đang nạp...' : 'Chọn file từ máy',
                       ),
                     ),
                   ],
                 ),
               ),
-            )
-          : Column(
-              children: [
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  color: Colors.grey.shade100,
-                  child: Column(
-                    children: [
-                      Text(
-                        'Đã gắn $_assignedCount/${_customers.length} khách',
-                        style: const TextStyle(fontWeight: FontWeight.bold),
-                      ),
-                      const SizedBox(height: 8),
-                      LinearProgressIndicator(
-                        value: _customers.isEmpty
-                            ? 0
-                            : _assignedCount / _customers.length,
-                        minHeight: 8,
-                      ),
-                      const SizedBox(height: 10),
-                      FilledButton.icon(
-                        onPressed: () {
-                          final onFinished = widget.onFinished;
-                          if (onFinished != null) {
-                            onFinished();
-                          } else {
-                            Navigator.of(context).pop(true);
-                          }
-                        },
-                        icon: const Icon(Icons.check_circle),
-                        label: const Text('Hoàn tất & Đi thu cước'),
-                      ),
-                    ],
-                  ),
+              const SizedBox(height: 16),
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.bg,
+                  borderRadius: BorderRadius.circular(12),
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
-                  child: TextField(
-                    decoration: const InputDecoration(
-                      hintText: 'Tìm tên, mã account, địa chỉ...',
-                      prefixIcon: Icon(Icons.search),
-                      isDense: true,
-                      border: OutlineInputBorder(),
+                child: const Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Icon(
+                      Icons.info_outline,
+                      size: 18,
+                      color: AppColors.textSecondary,
                     ),
-                    onChanged: (value) => setState(() => _search = value),
+                    SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        'File cần có cột Số thuê bao hoặc Mã account. Cột Tổ thu giúp tự nhận diện khu vực.',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _fileTypeBadge(String text) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: AppColors.bg,
+        borderRadius: BorderRadius.circular(6),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Text(
+        text,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w700,
+          color: AppColors.textSecondary,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStep2Tagging(List<String> areas) {
+    final visibleCustomers = _filteredCustomers;
+    final progress = _customers.isEmpty
+        ? 0.0
+        : _assignedCount / _customers.length;
+
+    return Column(
+      children: [
+        Container(
+          margin: const EdgeInsets.fromLTRB(14, 12, 14, 4),
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Đã gắn $_assignedCount / ${_customers.length}',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary,
+                      ),
+                    ),
+                  ),
+                  FilterChip(
+                    label: const Text(
+                      'Chỉ hiện chưa gắn',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    selected: _onlyUntagged,
+                    onSelected: (value) =>
+                        setState(() => _onlyUntagged = value),
+                    selectedColor: AppColors.primaryLight,
+                    checkmarkColor: AppColors.primary,
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              LinearProgressIndicator(
+                value: progress,
+                minHeight: 6,
+                color: AppColors.primary,
+                backgroundColor: AppColors.bg,
+              ),
+              const SizedBox(height: 6),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text(
+                  'Mỗi lựa chọn được lưu ngay vào Sổ tay.',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    color: AppColors.textSecondary,
                   ),
                 ),
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Row(
-                    children: [
-                      for (final area in ['Tất cả', ...areas])
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(area),
-                            selected: _selectedArea == area,
-                            onSelected: (_) =>
-                                setState(() => _selectedArea = area),
-                          ),
-                        ),
-                    ],
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 6, 14, 4),
+          child: TextField(
+            decoration: const InputDecoration(
+              hintText: 'Tìm tên, mã account, địa chỉ...',
+              prefixIcon: Icon(Icons.search),
+              isDense: true,
+            ),
+            onChanged: (value) => setState(() => _search = value),
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: Row(
+            children: [
+              for (final area in ['Tất cả', ...areas])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(area),
+                    selected: _selectedArea == area,
+                    onSelected: (_) => setState(() => _selectedArea = area),
                   ),
                 ),
-                Expanded(
-                  child: ListView.builder(
-                    itemCount: _filteredCustomers.length,
-                    itemBuilder: (context, index) {
-                      final customer = _filteredCustomers[index];
-                      final current = (customer['hinh_thuc'] ?? '').toString();
-                      return Card(
-                        margin: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 5,
-                        ),
-                        child: Padding(
-                          padding: const EdgeInsets.all(12),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                (customer['ho_ten'] ?? 'Chưa có tên')
-                                    .toString(),
-                                style: const TextStyle(
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 16,
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                '${customer['ma_tb']} • ${customer['khu_vuc'] ?? ''}',
-                                style: TextStyle(color: Colors.grey.shade700),
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 6,
-                                runSpacing: 6,
-                                children: methods.map((method) {
-                                  final selected = current == method;
-                                  return ChoiceChip(
-                                    label: Text(method),
-                                    selected: selected,
-                                    selectedColor: const Color(0xFFFFCDD2),
-                                    labelStyle: TextStyle(
-                                      color: selected
-                                          ? const Color(0xFFB71C1C)
-                                          : null,
-                                      fontWeight: selected
-                                          ? FontWeight.bold
-                                          : null,
-                                    ),
-                                    onSelected: (_) =>
-                                        _assign(customer, method),
-                                  );
-                                }).toList(),
-                              ),
-                            ],
-                          ),
-                        ),
-                      );
-                    },
+            ],
+          ),
+        ),
+        Expanded(
+          child: visibleCustomers.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      _customers.isEmpty
+                          ? 'Không tìm thấy thuê bao trong file đã chọn.'
+                          : 'Không có thuê bao nào khớp bộ lọc hiện tại.',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: AppColors.textSecondary),
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(14, 8, 14, 12),
+                  itemCount: visibleCustomers.length,
+                  itemBuilder: (context, index) =>
+                      _buildCustomerCard(visibleCustomers[index]),
+                ),
+        ),
+        _buildFinishBar(),
+      ],
+    );
+  }
+
+  Widget _buildCustomerCard(Map<String, dynamic> customer) {
+    final account = (customer['ma_tb'] ?? '').toString();
+    final rawName = (customer['ho_ten'] ?? '').toString().trim();
+    final displayName = rawName.isEmpty || rawName == '#N/A'
+        ? account
+        : rawName;
+    final area = (customer['khu_vuc'] ?? '').toString();
+    final current = (customer['hinh_thuc'] ?? '').toString();
+    final isSaving = _savingAccounts.contains(account);
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            displayName,
+            style: const TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: AppColors.textPrimary,
+            ),
+            overflow: TextOverflow.ellipsis,
+          ),
+          if (displayName != account || area.isNotEmpty) ...[
+            const SizedBox(height: 2),
+            Text(
+              [
+                if (displayName != account && account.isNotEmpty) account,
+                if (area.isNotEmpty) area,
+              ].join(' • '),
+              style: const TextStyle(
+                fontSize: 12,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final method in methods)
+                ChoiceChip(
+                  label: Text(method),
+                  selected: current == method,
+                  selectedColor: AppColors.primary,
+                  side: BorderSide(
+                    color: current == method
+                        ? AppColors.primary
+                        : AppColors.border,
+                  ),
+                  labelStyle: TextStyle(
+                    color: current == method
+                        ? Colors.white
+                        : AppColors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                  onSelected: isSaving
+                      ? null
+                      : (_) => _assign(customer, method),
+                ),
+            ],
+          ),
+          if (isSaving) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Đang lưu...',
+              style: TextStyle(fontSize: 11, color: AppColors.textSecondary),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildFinishBar() {
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(top: BorderSide(color: AppColors.border)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: ElevatedButton(
+          onPressed: _isLoading || _savingAccounts.isNotEmpty
+              ? null
+              : () => setState(() => _currentStep = 2),
+          child: Text('Lưu & Hoàn tất ($_assignedCount/${_customers.length})'),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStep3Done() {
+    final extraMethods = methods
+        .where(
+          (method) =>
+              !['TT', 'CK', 'HD'].contains(method) && _countMethod(method) > 0,
+        )
+        .map((method) => '$method: ${_countMethod(method)}')
+        .join(' • ');
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Center(
+                child: SizedBox(
+                  width: 80,
+                  height: 80,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Color(0xFFECFDF5),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      Icons.check_circle_rounded,
+                      size: 48,
+                      color: AppColors.success,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Đã lưu hình thức thành công!',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Đã gắn $_assignedCount / ${_customers.length} thuê bao',
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 20),
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: AppColors.border),
+                ),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceAround,
+                  children: [
+                    _statCol('TT', _countMethod('TT')),
+                    _statCol('CK', _countMethod('CK')),
+                    _statCol('HD', _countMethod('HD')),
+                  ],
+                ),
+              ),
+              if (extraMethods.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Text(
+                  extraMethods,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
                   ),
                 ),
               ],
-            ),
+              const SizedBox(height: 28),
+              ElevatedButton(
+                onPressed: _finish,
+                child: const Text('Về danh sách Thu cước'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statCol(String label, int count) {
+    return Column(
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          '$count',
+          style: const TextStyle(
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+            color: AppColors.textPrimary,
+          ),
+        ),
+      ],
     );
   }
 }

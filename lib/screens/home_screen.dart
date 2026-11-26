@@ -20,6 +20,7 @@ import '../services/auth_license_service.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/excel_parser.dart';
 import '../services/search_normalizer.dart';
+import '../theme/app_theme.dart';
 import '../widgets/customer_card.dart';
 import 'quick_assign_screen.dart';
 
@@ -169,6 +170,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _statusBeforeNearby = -1;
 
   String _searchQuery = '';
+  final _searchController = TextEditingController();
   Timer? _searchDebounce;
   String _selectedArea = 'Tất cả';
   String _selectedMethod =
@@ -194,6 +196,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _searchDebounce?.cancel();
+    _searchController.dispose();
     super.dispose();
   }
 
@@ -675,25 +678,36 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _updateStatus(String maTb, int newStatus) async {
-    final database = await DbHelper.db;
-    final now = DateTime.now();
-    final today = DateFormat('yyyy-MM-dd').format(now);
-    final timeStr = DateFormat('HH:mm').format(now);
-    await database.update(
-      'khach_hang',
-      {
+    try {
+      final database = await DbHelper.db;
+      final now = DateTime.now();
+      final today = DateFormat('yyyy-MM-dd').format(now);
+      final timeStr = DateFormat('HH:mm').format(now);
+      final updatedRows = await database.update(
+        'khach_hang',
+        {
+          'trang_thai': newStatus,
+          'ngay_cap_nhat': newStatus == 0 ? '' : today,
+          'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
+        },
+        where: 'user_id = ? AND ma_tb = ?',
+        whereArgs: [DbHelper.currentUserId, maTb],
+      );
+      if (updatedRows == 0) {
+        _showMessage('Không tìm thấy thuê bao $maTb để cập nhật.');
+        return;
+      }
+      if (!mounted) return;
+
+      _updateCustomerInMemory(maTb, {
         'trang_thai': newStatus,
         'ngay_cap_nhat': newStatus == 0 ? '' : today,
         'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
-      },
-      where: 'user_id = ? AND ma_tb = ?',
-      whereArgs: [DbHelper.currentUserId, maTb],
-    );
-    _updateCustomerInMemory(maTb, {
-      'trang_thai': newStatus,
-      'ngay_cap_nhat': newStatus == 0 ? '' : today,
-      'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
-    }, removeIfNoLongerActive: true);
+      }, removeIfNoLongerActive: true);
+      _showMessage('Đã cập nhật trạng thái thu.');
+    } on Exception catch (error) {
+      _showMessage('Không thể cập nhật trạng thái thu: $error');
+    }
   }
 
   Future<void> _showPhoneActions(Map<String, dynamic> customer) async {
@@ -1217,13 +1231,7 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final tongTienMat = _cashTotal;
-    final tongDaGachNoCuoc = _debtTotal;
-    final tongDaGachChuaThu = _writtenOffTotal;
-    final soDaThuTienMat = _cashCustomerCount;
-    final soTacDongHomNay = _todayActivityCount;
+  Future<void> _showFilterBottomSheet() async {
     final areas =
         _allData
             .map((item) => (item['khu_vuc'] ?? '').toString().trim())
@@ -1231,286 +1239,430 @@ class _HomeScreenState extends State<HomeScreen> {
             .toSet()
             .toList()
           ..sort();
+    final areaOptions = ['Tất cả', ...areas];
+    var selectedArea = _selectedArea;
+    var selectedMethod = _selectedMethod;
+    var onlyUrgentBlock = _onlyUrgentBlock;
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(
-          _selectedStatus == 99
-              ? 'Tác động hôm nay ($soTacDongHomNay)'
-              : 'Thu Cước (${_filteredData.length}/${_allData.length})',
-          style: const TextStyle(fontSize: 18),
-        ),
-        backgroundColor: const Color(0xFFD32F2F),
-        foregroundColor: Colors.white,
-        actions: [
-          IconButton(
-            tooltip: 'Đồng bộ Sổ tay với mây',
-            onPressed: _isSyncing ? null : _showCloudSyncDialog,
-            icon: Stack(
-              clipBehavior: Clip.none,
+    await showModalBottomSheet<void>(
+      context: context,
+      useSafeArea: true,
+      isScrollControlled: true,
+      builder: (sheetContext) => StatefulBuilder(
+        builder: (context, setSheetState) => Padding(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            20,
+            20,
+            20 + MediaQuery.of(context).viewInsets.bottom,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Icon(_isSyncing ? Icons.cloud_sync : Icons.cloud_outlined),
-                if (_hasCloudChanges)
-                  Positioned(
-                    right: -2,
-                    top: -2,
-                    child: Container(
-                      width: 9,
-                      height: 9,
-                      decoration: const BoxDecoration(
-                        color: Colors.red,
-                        shape: BoxShape.circle,
+                Text(
+                  'Lọc danh sách',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 20),
+                const Text(
+                  'Thôn / Khu vực',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final area in areaOptions)
+                      ChoiceChip(
+                        label: Text(area),
+                        selected: selectedArea == area,
+                        onSelected: (_) =>
+                            setSheetState(() => selectedArea = area),
                       ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Hình thức thu',
+                  style: TextStyle(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final method in [
+                      'Có đánh dấu HT',
+                      'Tất cả',
+                      'TT',
+                      'CK',
+                      'TTT',
+                      'IN HÓA ĐƠN',
+                      'HD',
+                      'Trống',
+                    ])
+                      ChoiceChip(
+                        label: Text(method),
+                        selected: selectedMethod == method,
+                        onSelected: (_) =>
+                            setSheetState(() => selectedMethod = method),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                FilterChip(
+                  label: const Text('Sắp chặn'),
+                  selected: onlyUrgentBlock,
+                  onSelected: (value) =>
+                      setSheetState(() => onlyUrgentBlock = value),
+                ),
+                const SizedBox(height: 16),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    TextButton(
+                      onPressed: () => setSheetState(() {
+                        selectedArea = 'Tất cả';
+                        selectedMethod = 'Tất cả';
+                        onlyUrgentBlock = false;
+                      }),
+                      child: const Text('Xóa lọc'),
                     ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () {
+                        _applyFilters(() {
+                          _selectedArea = selectedArea;
+                          _selectedMethod = selectedMethod;
+                          _onlyUrgentBlock = onlyUrgentBlock;
+                        });
+                        Navigator.of(sheetContext).pop();
+                      },
+                      child: const Text('Áp dụng'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _handleMenuSelection(String action) {
+    switch (action) {
+      case 'quick_tag':
+        _openQuickAssign();
+        return;
+      case 'import':
+        _pickAndImportFile();
+        return;
+      case 'export':
+        _exportCsv();
+        return;
+      case 'nearby':
+        if (!_isLocating) _toggleNearbyMode();
+        return;
+      case 'radius_200':
+        _setNearbyRadius(200);
+        return;
+      case 'radius_500':
+        _setNearbyRadius(500);
+        return;
+      case 'radius_1000':
+        _setNearbyRadius(1000);
+        return;
+      case 'radius_all':
+        _setNearbyRadius(null);
+        return;
+      case 'today':
+        _applyFilters(() {
+          if (_selectedStatus == 99) {
+            _nearbyMode = false;
+            _myPos = null;
+            _selectedStatus = -1;
+          } else {
+            _nearbyMode = false;
+            _myPos = null;
+            _selectedStatus = 99;
+            _selectedMethod = 'Tất cả';
+            _selectedArea = 'Tất cả';
+          }
+        });
+        return;
+      case 'renew':
+        _showRenewalDialog();
+        return;
+      case 'backup':
+        _exportNotebookBackup();
+        return;
+      case 'restore':
+        _restoreNotebookBackup();
+        return;
+      case 'sign_out':
+        _signOut();
+        return;
+    }
+  }
+
+  void _setNearbyRadius(double? meters) {
+    setState(() {
+      _radiusMeters = meters;
+      _filteredData = _filterData(_allData);
+    });
+  }
+
+  AppBar _buildAppBar() {
+    return AppBar(
+      title: const Text('Thu Cước'),
+      actions: [
+        Stack(
+          alignment: Alignment.center,
+          children: [
+            IconButton(
+              tooltip: 'Đồng bộ Sổ tay với mây',
+              onPressed: _isSyncing ? null : _showCloudSyncDialog,
+              icon: Icon(
+                _isSyncing ? Icons.cloud_sync : Icons.cloud_sync_outlined,
+              ),
+            ),
+            if (_hasCloudChanges)
+              Positioned(
+                right: 10,
+                top: 10,
+                child: Container(
+                  width: 8,
+                  height: 8,
+                  decoration: const BoxDecoration(
+                    color: Colors.amber,
+                    shape: BoxShape.circle,
                   ),
-              ],
+                ),
+              ),
+          ],
+        ),
+        PopupMenuButton<String>(
+          tooltip: 'Thao tác khác',
+          onSelected: _handleMenuSelection,
+          itemBuilder: (context) => [
+            const PopupMenuItem(
+              value: 'quick_tag',
+              child: Text('Gắn nhanh hình thức'),
             ),
-          ),
-          IconButton(
-            icon: Icon(
-              _isLocating
-                  ? Icons.location_searching
-                  : _nearbyMode
-                  ? Icons.near_me
-                  : Icons.near_me_outlined,
+            const PopupMenuItem(
+              value: 'import',
+              child: Text('Nhập file Đầu kỳ'),
             ),
-            tooltip: _nearbyMode
-                ? 'Tắt tìm nhà quanh đây'
-                : 'Định vị và tìm nhà cần thu quanh đây',
-            onPressed: _isLocating ? null : _toggleNearbyMode,
-          ),
-          if (_nearbyMode)
-            PopupMenuButton<int>(
-              tooltip: 'Chọn bán kính tìm kiếm',
-              initialValue: _radiusMeters?.round() ?? 0,
-              onSelected: (meters) {
-                setState(() {
-                  _radiusMeters = meters == 0 ? null : meters.toDouble();
-                  _filteredData = _filterData(_allData);
-                });
-              },
-              itemBuilder: (context) => const [
-                PopupMenuItem(value: 200, child: Text('Trong 200 m')),
-                PopupMenuItem(value: 500, child: Text('Trong 500 m')),
-                PopupMenuItem(value: 1000, child: Text('Trong 1 km')),
-                PopupMenuItem(value: 0, child: Text('Tất cả nhà có GPS')),
-              ],
+            const PopupMenuItem(value: 'export', child: Text('Xuất báo cáo')),
+            const PopupMenuDivider(),
+            PopupMenuItem(
+              value: 'nearby',
+              enabled: !_isLocating,
+              child: Text(
+                _isLocating
+                    ? 'Đang định vị...'
+                    : _nearbyMode
+                    ? 'Tắt tìm nhà quanh đây'
+                    : 'Tìm nhà quanh đây',
+              ),
             ),
-          PopupMenuButton<String>(
-            tooltip: 'Tài khoản và Sổ tay',
-            onSelected: (action) {
-              if (action == 'renew') {
-                _showRenewalDialog();
-              } else if (action == 'quick_assign') {
-                _openQuickAssign();
-              } else if (action == 'backup') {
-                _exportNotebookBackup();
-              } else if (action == 'restore') {
-                _restoreNotebookBackup();
-              } else if (action == 'sign_out') {
-                _signOut();
-              }
-            },
-            itemBuilder: (context) => const [
-              PopupMenuItem(
-                value: 'quick_assign',
-                child: Row(
-                  children: [
-                    Icon(Icons.flash_on),
-                    SizedBox(width: 12),
-                    Text('Gắn nhanh hình thức'),
-                  ],
-                ),
+            if (_nearbyMode) ...[
+              const PopupMenuDivider(),
+              const PopupMenuItem(
+                value: 'radius_200',
+                child: Text('Bán kính: 200 m'),
               ),
-              PopupMenuItem(
-                value: 'renew',
-                child: Row(
-                  children: [
-                    Icon(Icons.qr_code_2),
-                    SizedBox(width: 12),
-                    Text('Gia hạn bản quyền'),
-                  ],
-                ),
+              const PopupMenuItem(
+                value: 'radius_500',
+                child: Text('Bán kính: 500 m'),
               ),
-              PopupMenuItem(
-                value: 'backup',
-                child: Row(
-                  children: [
-                    Icon(Icons.backup_outlined),
-                    SizedBox(width: 12),
-                    Text('Sao lưu Sổ tay'),
-                  ],
-                ),
+              const PopupMenuItem(
+                value: 'radius_1000',
+                child: Text('Bán kính: 1 km'),
               ),
-              PopupMenuItem(
-                value: 'restore',
-                child: Row(
-                  children: [
-                    Icon(Icons.settings_backup_restore),
-                    SizedBox(width: 12),
-                    Text('Khôi phục Sổ tay'),
-                  ],
-                ),
-              ),
-              PopupMenuItem(
-                value: 'sign_out',
-                child: Row(
-                  children: [
-                    Icon(Icons.logout),
-                    SizedBox(width: 12),
-                    Text('Đăng xuất'),
-                  ],
-                ),
+              const PopupMenuItem(
+                value: 'radius_all',
+                child: Text('Tất cả nhà có GPS'),
               ),
             ],
-          ),
-          // Nút bật nhanh danh sách các thẻ tác động trong ngày hôm nay
-          IconButton(
-            icon: Badge(
-              isLabelVisible: soTacDongHomNay > 0,
-              label: Text('$soTacDongHomNay'),
-              child: Icon(
-                _selectedStatus == 99 ? Icons.today : Icons.history_edu,
+            PopupMenuItem(
+              value: 'today',
+              child: Text(
+                _selectedStatus == 99
+                    ? 'Tắt danh sách tác động hôm nay'
+                    : 'Xem tác động hôm nay ($_todayActivityCount)',
               ),
             ),
-            tooltip: 'Xem các thuê bao tác động hôm nay',
-            onPressed: () {
-              _applyFilters(() {
-                if (_selectedStatus == 99) {
-                  _nearbyMode = false;
-                  _myPos = null;
-                  _selectedStatus = -1;
-                } else {
-                  _nearbyMode = false;
-                  _myPos = null;
-                  _selectedStatus = 99;
-                  _selectedMethod = 'Tất cả';
-                  _selectedArea = 'Tất cả';
-                }
-              });
-            },
+            const PopupMenuDivider(),
+            const PopupMenuItem(
+              value: 'renew',
+              child: Text('Gia hạn bản quyền'),
+            ),
+            const PopupMenuItem(value: 'backup', child: Text('Sao lưu Sổ tay')),
+            const PopupMenuItem(
+              value: 'restore',
+              child: Text('Khôi phục Sổ tay'),
+            ),
+            const PopupMenuDivider(),
+            const PopupMenuItem(value: 'sign_out', child: Text('Đăng xuất')),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSummaryCard() {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
+      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.border),
+      ),
+      child: Row(
+        children: [
+          _summaryItem(
+            'Tiền mặt cầm',
+            currencyFmt.format(_cashTotal),
+            AppColors.success,
           ),
-          IconButton(
-            icon: const Icon(Icons.upload_file),
-            tooltip: 'Nạp file Excel (.xlsx) hoặc CSV',
-            onPressed: _pickAndImportFile,
+          Container(width: 1, height: 32, color: AppColors.border),
+          _summaryItem(
+            'Đã gạch nợ',
+            currencyFmt.format(_debtTotal),
+            Colors.blue.shade600,
           ),
-          IconButton(
-            icon: const Icon(Icons.download),
-            tooltip: 'Xuất file CSV báo cáo',
-            onPressed: _exportCsv,
+          Container(width: 1, height: 32, color: AppColors.border),
+          _summaryItem(
+            'Gạch chưa thu',
+            currencyFmt.format(_writtenOffTotal),
+            AppColors.warning,
           ),
         ],
       ),
-      body: Column(
+    );
+  }
+
+  Widget _summaryItem(String label, String value, Color color) {
+    return Expanded(
+      child: Column(
         children: [
-          // 1. BẢNG ĐỐI SOÁT TIỀN QUỸ TRONG NGÀY
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            color: Colors.grey.shade100,
-            child: Row(
-              children: [
-                _buildSummaryBox(
-                  'Tiền mặt cầm',
-                  currencyFmt.format(tongTienMat),
-                  Colors.green.shade700,
-                ),
-                const SizedBox(width: 6),
-                _buildSummaryBox(
-                  'Đã gạch nợ cước',
-                  currencyFmt.format(tongDaGachNoCuoc),
-                  Colors.blue.shade700,
-                ),
-                const SizedBox(width: 6),
-                _buildSummaryBox(
-                  'Gạch chưa thu',
-                  currencyFmt.format(tongDaGachChuaThu),
-                  Colors.orange.shade800,
-                ),
-              ],
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 11,
+              color: AppColors.textSecondary,
             ),
           ),
+          const SizedBox(height: 4),
+          Text(
+            value,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: color,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-          // 2. THANH TÌM KIẾM NHANH
-          Padding(
-            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+  Widget _buildSearchAndFilter() {
+    final hasActiveFilters =
+        _selectedArea != 'Tất cả' ||
+        _selectedMethod != 'Có đánh dấu HT' ||
+        _onlyUrgentBlock;
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      child: Row(
+        children: [
+          Expanded(
             child: TextField(
+              controller: _searchController,
+              onChanged: _onSearchChanged,
               decoration: InputDecoration(
-                hintText:
-                    'Tìm tên, mã account, số nhà (389), ghi chú (a râu)...',
-                prefixIcon: const Icon(Icons.search),
+                hintText: 'Tìm tên, mã account, SĐT, ghi chú...',
+                fillColor: Colors.white,
+                prefixIcon: const Icon(
+                  Icons.search,
+                  color: AppColors.textSecondary,
+                ),
                 suffixIcon: _searchQuery.isNotEmpty
                     ? IconButton(
                         icon: const Icon(Icons.clear),
                         onPressed: () {
                           _searchDebounce?.cancel();
+                          _searchController.clear();
                           _applyFilters(() => _searchQuery = '');
                         },
                       )
                     : null,
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.border),
                 ),
               ),
-              onChanged: _onSearchChanged,
             ),
           ),
+          const SizedBox(width: 8),
+          InkWell(
+            onTap: _showFilterBottomSheet,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              height: 50,
+              width: 50,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  const Icon(Icons.tune_rounded, color: AppColors.textPrimary),
+                  if (hasActiveFilters)
+                    Positioned(
+                      right: 9,
+                      top: 9,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: AppColors.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 
-          // 3. BỘ LỌC KHU VỰC & HÌNH THỨC
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Row(
-              children: [
-                for (final area in ['Tất cả', ...areas])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(area, style: const TextStyle(fontSize: 12)),
-                      selected: _selectedArea == area,
-                      onSelected: (_) =>
-                          _applyFilters(() => _selectedArea = area),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            child: Row(
-              children: [
-                FilterChip(
-                  label: const Text('Sắp chặn', style: TextStyle(fontSize: 12)),
-                  selectedColor: Colors.red.shade100,
-                  selected: _onlyUrgentBlock,
-                  onSelected: (v) => _applyFilters(() => _onlyUrgentBlock = v),
-                ),
-                const SizedBox(width: 6),
-                for (final method in [
-                  'Có đánh dấu HT',
-                  'Tất cả',
-                  'TT',
-                  'CK',
-                  'TTT',
-                  'IN HÓA ĐƠN',
-                  'HD',
-                  'Trống',
-                ])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(method, style: const TextStyle(fontSize: 12)),
-                      selected: _selectedMethod == method,
-                      onSelected: (_) =>
-                          _applyFilters(() => _selectedMethod = method),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+  @override
+  Widget build(BuildContext context) {
+    final soDaThuTienMat = _cashCustomerCount;
+    final soTacDongHomNay = _todayActivityCount;
+
+    return Scaffold(
+      appBar: _buildAppBar(),
+      body: Column(
+        children: [
+          _buildSummaryCard(),
+          _buildSearchAndFilter(),
 
           // 4. BỘ LỌC TRẠNG THÁI THU (CÓ TAB TÁC ĐỘNG HÔM NAY)
           SingleChildScrollView(
@@ -1572,36 +1724,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
           ),
         ],
-      ),
-    );
-  }
-
-  Widget _buildSummaryBox(String title, String value, Color color) {
-    return Expanded(
-      child: Container(
-        padding: const EdgeInsets.all(8),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: color.withValues(alpha: 0.4)),
-        ),
-        child: Column(
-          children: [
-            Text(
-              title,
-              style: const TextStyle(fontSize: 11, color: Colors.black54),
-            ),
-            const SizedBox(height: 2),
-            Text(
-              value,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.bold,
-                color: color,
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }

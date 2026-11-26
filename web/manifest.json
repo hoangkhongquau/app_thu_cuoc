@@ -1,11 +1,11 @@
 {
-    "name": "app_thu_cuoc",
-    "short_name": "app_thu_cuoc",
+    "name": "Thu cước nhanh",
+    "short_name": "Thu cước nhanh",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",
-    "theme_color": "#0175C2",
-    "description": "A new Flutter project.",
+    "theme_color": "#D92D20",
+    "description": "Ứng dụng hỗ trợ thu cước thực địa.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

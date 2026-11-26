@@ -15,6 +15,7 @@ import 'screens/license_screen.dart';
 import 'screens/quick_assign_screen.dart';
 import 'services/auth_license_service.dart';
 import 'services/db_helper.dart';
+import 'theme/app_theme.dart';
 
 export 'services/db_helper.dart';
 
@@ -47,12 +48,9 @@ class ThuCuocApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Quản Lý Thu Cước',
+      title: 'Thu cước nhanh',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFFD32F2F)),
-        useMaterial3: true,
-      ),
+      theme: AppTheme.lightTheme,
       home: const _AuthGate(),
     );
   }
