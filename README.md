@@ -15,3 +15,14 @@ A few resources to get you started if this is your first Flutter project:
 For help getting started with Flutter development, view the
 [online documentation](https://docs.flutter.dev/), which offers tutorials,
 samples, guidance on mobile development, and a full API reference.
+
+## Web SQLite
+
+The Web build uses `sqflite_common_ffi_web`. Its `web/sqlite3.wasm` and
+`web/sqflite_sw.js` assets are required at runtime. Regenerate them after
+upgrading the package:
+
+```shell
+flutter pub get
+dart run sqflite_common_ffi_web:setup
+```

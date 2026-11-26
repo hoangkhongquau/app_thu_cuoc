@@ -197,7 +197,7 @@ class _HomeScreenState extends State<HomeScreen> {
     };
     final soTayRows = await database.rawQuery(
       'SELECT COUNT(*) as cnt FROM so_tay_khach_hang '
-      'WHERE user_id = ? AND (hinh_thuc != "" OR ghi_chu != "")',
+      "WHERE user_id = ? AND (hinh_thuc != '' OR ghi_chu != '')",
       [userId],
     );
     final int stCount = Sqflite.firstIntValue(soTayRows) ?? 0;
@@ -352,6 +352,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ).toString(),
                 height: 240,
                 width: 240,
+                webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
                 errorBuilder: (context, error, stackTrace) => const SizedBox(
                   height: 120,
                   child: Center(child: Text('Không tải được mã VietQR.')),

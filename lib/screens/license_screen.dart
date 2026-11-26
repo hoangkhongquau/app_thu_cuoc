@@ -98,6 +98,7 @@ class _LicenseScreenState extends State<LicenseScreen> {
                       ).toString(),
                       height: 240,
                       width: 240,
+                      webHtmlElementStrategy: WebHtmlElementStrategy.prefer,
                       errorBuilder: (context, error, stackTrace) =>
                           const SizedBox(
                             height: 120,
