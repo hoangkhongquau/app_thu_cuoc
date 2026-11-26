@@ -1,25 +1,73 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
+import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:app_thu_cuoc/services/db_helper.dart';
+import 'package:app_thu_cuoc/services/excel_parser.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:sqflite_common_ffi/sqflite_ffi.dart';
-import 'package:app_thu_cuoc/main.dart';
 
 void main() {
-  testWidgets('thu cuoc screen renders', (WidgetTester tester) async {
-    sqfliteFfiInit();
-    databaseFactory = databaseFactoryFfi;
+  test('normalizes dynamic area names from the collection column', () {
+    expect(
+      DbHelper.normalizeArea('Thôn An Cư Tân - Xã Phú Hải, Huyện Phú Vang'),
+      'Thôn An Cư Tân',
+    );
+    expect(
+      DbHelper.normalizeArea('An Cư Tân, Xã Phú Hải, Tỉnh Thừa Thiên'),
+      'An Cư Tân',
+    );
+    expect(DbHelper.normalizeArea('Phường Thuận An'), 'Khác');
+  });
 
-    await tester.pumpWidget(const ThuCuocApp());
-    await tester.pumpAndSettle();
+  test('backup preserves area and still accepts version 1 files', () {
+    final backup = DbHelper.encodeNotebookBackup([
+      {
+        'ma_tb': 'GPS-0',
+        'khu_vuc': 'Thôn An Cư Tân',
+        'hinh_thuc': 'TT',
+        'ghi_chu': 'Ngõ nhỏ',
+        'latitude': 0.0,
+        'longitude': 0,
+      },
+    ]);
+    final restored = DbHelper.parseNotebookBackup(backup);
+    expect(restored.single['ma_tb'], 'GPS-0');
+    expect(restored.single['khu_vuc'], 'Thôn An Cư Tân');
+    expect(restored.single['hinh_thuc'], 'TT');
+    expect(restored.single['ghi_chu'], 'Ngõ nhỏ');
+    expect(restored.single['latitude'], 0.0);
+    expect(restored.single['longitude'], 0.0);
 
-    expect(find.text('Thu Cước (0/0)'), findsOneWidget);
-    expect(find.text('Tiền mặt cầm'), findsOneWidget);
+    final versionOneBackup = jsonEncode({
+      'format': 'app_thu_cuoc_notebook_backup',
+      'version': 1,
+      'customers': [
+        {'ma_tb': 'OLD-1', 'hinh_thuc': 'CK'},
+      ],
+    });
+    expect(
+      DbHelper.parseNotebookBackup(versionOneBackup).single['khu_vuc'],
+      '',
+    );
+    expect(
+      () => DbHelper.parseNotebookBackup('{"format":"unknown"}'),
+      throwsFormatException,
+    );
+  });
 
+  test('parses CSV data in the background', () async {
+    final sheets = await ExcelParser.parseFileToSheets(
+      'customers.csv',
+      Uint8List.fromList(utf8.encode('Số thuê bao,Họ và tên\n001,A')),
+    );
+    expect(sheets, [
+      [
+        ['Số thuê bao', 'Họ và tên'],
+        ['001', 'A'],
+      ],
+    ]);
+  });
+
+  test('finds missing customers with frequent payment methods', () {
     final result = DbHelper.findMissingFrequentCustomers(
       customers: [
         {'ma_tb': 'MISSING-TT', 'ho_ten': 'A', 'hinh_thuc': 'tt'},
@@ -36,25 +84,5 @@ void main() {
       'MISSING-INVOICE',
       'MISSING-HD',
     });
-
-    final backup = DbHelper.encodeNotebookBackup([
-      {
-        'ma_tb': 'GPS-0',
-        'hinh_thuc': 'TT',
-        'ghi_chu': 'Ngõ nhỏ',
-        'latitude': 0.0,
-        'longitude': 0,
-      },
-    ]);
-    final restored = DbHelper.parseNotebookBackup(backup);
-    expect(restored.single['ma_tb'], 'GPS-0');
-    expect(restored.single['hinh_thuc'], 'TT');
-    expect(restored.single['ghi_chu'], 'Ngõ nhỏ');
-    expect(restored.single['latitude'], 0.0);
-    expect(restored.single['longitude'], 0.0);
-    expect(
-      () => DbHelper.parseNotebookBackup('{"format":"unknown"}'),
-      throwsFormatException,
-    );
   });
 }

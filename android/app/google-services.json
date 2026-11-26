@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "13885037602",
+    "project_id": "quanlythucuoc-475b1",
+    "storage_bucket": "quanlythucuoc-475b1.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:13885037602:android:c46a618edaf4d9ac80be7b",
+        "android_client_info": {
+          "package_name": "com.example.app_thu_cuoc"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "13885037602-vkkde1mlu68vgkpmpvhtpkad18h8icb4.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyD97gBb-7t0lv35I1fOrZRE8SA0jpws2sY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "13885037602-vkkde1mlu68vgkpmpvhtpkad18h8icb4.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
