@@ -9,21 +9,15 @@ service cloud.firestore {
       allow read: if isOwner(userId);
       allow create: if isOwner(userId)
         && request.resource.data.keys().hasOnly([
-          'ho_ten',
-          'email',
           'expire_at',
           'is_active',
           'active_device_id'
         ])
         && request.resource.data.keys().hasAll([
-          'ho_ten',
-          'email',
           'expire_at',
           'is_active',
           'active_device_id'
         ])
-        && request.resource.data.ho_ten is string
-        && request.resource.data.email is string
         && request.resource.data.expire_at is timestamp
         && request.resource.data.expire_at >= request.time
         && request.resource.data.expire_at
@@ -31,22 +25,20 @@ service cloud.firestore {
         && request.resource.data.is_active == true
         && request.resource.data.active_device_id is string;
       allow update: if isOwner(userId)
+        && request.resource.data.keys().hasOnly([
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
+        && request.resource.data.keys().hasAll([
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['active_device_id'])
+          .hasOnly(['active_device_id', 'ho_ten', 'email'])
         && request.resource.data.active_device_id is string;
       allow delete: if false;
-
-      match /backups/{backupId} {
-        allow read, write: if isOwner(userId);
-      }
-
-      match /sync_customers/{customerId} {
-        allow read, write: if isOwner(userId);
-      }
-
-      match /sync_state/{stateId} {
-        allow read, write: if isOwner(userId);
-      }
     }
   }
 }

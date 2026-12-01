@@ -1,0 +1,83 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isOwner(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function validNewProfile(data) {
+      return data.keys().hasOnly([
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
+        && data.keys().hasAll([
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
+        && data.expire_at is timestamp
+        && data.is_active == true
+        && data.active_device_id is string;
+    }
+
+    function validLegacyProfile(data) {
+      return data.keys().hasOnly([
+          'ho_ten',
+          'email',
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
+        && data.keys().hasAll([
+          'ho_ten',
+          'email',
+          'expire_at',
+          'is_active',
+          'active_device_id'
+        ])
+        && data.ho_ten is string
+        && data.email is string
+        && data.expire_at is timestamp
+        && data.is_active == true
+        && data.active_device_id is string;
+    }
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && (validNewProfile(request.resource.data)
+          || validLegacyProfile(request.resource.data))
+        && request.resource.data.expire_at >= request.time
+        && request.resource.data.expire_at
+          <= request.time + duration.value(14, 'd') + duration.value(1, 'h');
+      allow update: if isOwner(userId)
+        && request.resource.data.active_device_id is string
+        && (
+          (
+            validNewProfile(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['active_device_id', 'ho_ten', 'email'])
+          )
+          || (
+            validLegacyProfile(request.resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['active_device_id'])
+          )
+        );
+      allow delete: if false;
+
+      match /backups/{backupId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /sync_customers/{customerId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /sync_state/{stateId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+  }
+}

@@ -14,6 +14,7 @@ import 'screens/home_screen.dart';
 import 'screens/license_screen.dart';
 import 'screens/quick_assign_screen.dart';
 import 'services/auth_license_service.dart';
+import 'services/cloud_sync_service.dart';
 import 'services/db_helper.dart';
 import 'theme/app_theme.dart';
 
@@ -120,7 +121,7 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     if (await DbHelper.hasLocalCustomerData(widget.user.uid)) {
       return _InitialRoute.home;
     }
-    if (await licenseService.hasNotebookBackup(widget.user.uid)) {
+    if (await CloudSyncService.instance.hasBackup(widget.user.uid)) {
       return _InitialRoute.restorePrompt;
     }
     return _InitialRoute.quickAssign;
@@ -160,7 +161,7 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
               );
             }
             return const _StatusScreen(
-              message: 'Đang kiểm tra bản sao lưu Sổ tay...',
+              message: 'Đang kiểm tra bản sao lưu Google Drive...',
               isLoading: true,
             );
           case _InitialRoute.home:
@@ -185,9 +186,9 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
       context: context,
       barrierDismissible: false,
       builder: (context) => AlertDialog(
-        title: const Text('Tải bản sao lưu Sổ tay?'),
+        title: const Text('Tải bản sao lưu dữ liệu?'),
         content: const Text(
-          'Máy hiện trống dữ liệu, nhưng tài khoản có bản sao lưu Sổ tay trên cloud.',
+          'Máy hiện trống dữ liệu, nhưng Google Drive có bản sao lưu.',
         ),
         actions: [
           TextButton(
@@ -203,24 +204,27 @@ class _AuthenticatedHomeState extends State<_AuthenticatedHome> {
     );
     if (!mounted) return;
 
+    var restored = false;
     if (shouldRestore == true) {
       try {
-        final contents = await AuthLicenseService.instance
-            .downloadNotebookBackup(widget.user.uid);
-        if (contents != null) {
-          final customers = DbHelper.parseNotebookBackup(contents);
-          await DbHelper.restoreNotebookCustomers(customers);
-          if (!mounted) return;
-        }
+        await CloudSyncService.instance.restoreBackup('latest', merge: true);
+        if (!mounted) return;
+        restored = true;
       } on Exception catch (error) {
         if (!mounted) return;
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Không thể tải Sổ tay: $error')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Không thể tải dữ liệu từ Google Drive: $error'),
+          ),
+        );
       }
     }
     if (mounted) {
-      setState(() => _routeOverride = _InitialRoute.quickAssign);
+      setState(
+        () => _routeOverride = restored
+            ? _InitialRoute.home
+            : _InitialRoute.quickAssign,
+      );
     }
   }
 }

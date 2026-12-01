@@ -29,7 +29,7 @@ class CustomerCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final account = (customer['ma_tb'] ?? '').toString();
-    final phone = (customer['sdt'] ?? '').toString();
+    final phone = _visibleText(customer['sdt']);
     final status = (customer['trang_thai'] as num?)?.toInt() ?? 0;
     final statusLabel = switch (status) {
       1 => 'Đã thu tiền mặt',
@@ -45,23 +45,22 @@ class CustomerCard extends StatelessWidget {
       4 => Colors.purple,
       _ => AppColors.textSecondary,
     };
-    final rawName = (customer['ho_ten'] ?? '').toString().trim();
-    final displayName = rawName.isEmpty || rawName == '#N/A'
-        ? account
-        : rawName;
-    final address = (customer['dia_chi'] ?? '').toString().trim();
-    final scheduledBlock = (customer['du_kien_chan'] ?? '').toString();
-    final subscriberStatus = (customer['trang_thai_tb'] ?? '').toString();
-    final methods = (customer['hinh_thuc'] ?? '').toString();
-    final note = (customer['ghi_chu'] ?? '').toString();
-    final updatedDate = (customer['ngay_cap_nhat'] ?? '').toString();
-    final updatedTime = (customer['gio_cap_nhat'] ?? '').toString();
+    final rawName = _visibleText(customer['ho_ten']);
+    final hasRealName =
+        rawName.isNotEmpty && rawName.toLowerCase() != account.toLowerCase();
+    final address = _visibleText(customer['dia_chi']);
+    final scheduledBlock = _visibleText(customer['du_kien_chan']);
+    final subscriberStatus = _visibleText(customer['trang_thai_tb']);
+    final methods = _visibleText(customer['hinh_thuc']);
+    final note = _visibleText(customer['ghi_chu']);
+    final updatedDate = _visibleText(customer['ngay_cap_nhat']);
+    final updatedTime = _visibleText(customer['gio_cap_nhat']);
     final hasCoordinates =
         customer['latitude'] != null && customer['longitude'] != null;
     final statusLabels = subscriberStatus
         .split(RegExp(r'[,，]'))
         .map((value) => value.trim())
-        .where((value) => value.isNotEmpty);
+        .where((value) => _visibleText(value).isNotEmpty);
 
     return Card(
       color: Colors.white,
@@ -80,75 +79,117 @@ class CustomerCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Expanded(
-                  child: Text(
-                    displayName,
-                    style: const TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (hasRealName)
+                        Text(
+                          rawName,
+                          style: const TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: AppColors.textPrimary,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        )
+                      else
+                        InkWell(
+                          onTap: onCopyAccount,
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 2),
+                            child: Row(
+                              children: [
+                                Flexible(
+                                  child: Text(
+                                    account,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w700,
+                                      color: AppColors.textPrimary,
+                                    ),
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 5),
+                                const Icon(
+                                  Icons.copy_rounded,
+                                  size: 14,
+                                  color: AppColors.primary,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      if (hasRealName) ...[
+                        const SizedBox(height: 4),
+                        Tooltip(
+                          message: 'Chạm để sao chép mã Account',
+                          child: InkWell(
+                            onTap: onCopyAccount,
+                            borderRadius: BorderRadius.circular(8),
+                            child: Container(
+                              constraints: const BoxConstraints(
+                                maxWidth: 250,
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.primaryLight,
+                                borderRadius: BorderRadius.circular(7),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      account,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: AppColors.primary,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  const Icon(
+                                    Icons.copy_rounded,
+                                    size: 12,
+                                    color: AppColors.primary,
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
                     ),
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
+                const SizedBox(width: 8),
                 Text(
                   (customer['_formatted_ton_cuoc'] ?? '').toString(),
                   style: const TextStyle(
-                    fontSize: 16,
+                    fontSize: 15,
                     fontWeight: FontWeight.w800,
                     color: AppColors.primary,
                   ),
-                ),
+                  ),
               ],
             ),
-            const SizedBox(height: 6),
-            Tooltip(
-              message: 'Chạm để sao chép mã Account',
-              child: InkWell(
-                onTap: onCopyAccount,
-                borderRadius: BorderRadius.circular(8),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFF8FAFC),
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: AppColors.border),
-                  ),
-                  child: Row(
-                    children: [
-                      const Icon(
-                        Icons.copy_rounded,
-                        size: 14,
-                        color: AppColors.primary,
-                      ),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(
-                          account,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: AppColors.primary,
-                          ),
-                        ),
-                      ),
-                      if (updatedDate == today &&
-                          status != 0 &&
-                          updatedTime.isNotEmpty)
-                        Text(
-                          'Hôm nay $updatedTime',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.green.shade800,
-                          ),
-                        ),
-                    ],
-                  ),
+            if (updatedDate == today && status != 0 && updatedTime.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'Hôm nay $updatedTime',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.green.shade800,
                 ),
               ),
             ),
@@ -160,13 +201,13 @@ class CustomerCard extends StatelessWidget {
                 if (statusLabel != null) _badge(statusLabel, statusColor),
                 if (distanceLabel != null)
                   _badge(distanceLabel!, Colors.green.shade700),
-                if ((customer['khu_vuc'] ?? '').toString().isNotEmpty)
+                if (_visibleText(customer['khu_vuc']).isNotEmpty)
                   _badge(
-                    (customer['khu_vuc'] ?? '').toString(),
+                    _visibleText(customer['khu_vuc']),
                     AppColors.textSecondary,
                   ),
-                if ((customer['dich_vu'] ?? '').toString().isNotEmpty)
-                  _badge((customer['dich_vu'] ?? '').toString(), Colors.blue),
+                if (_visibleText(customer['dich_vu']).isNotEmpty)
+                  _badge(_visibleText(customer['dich_vu']), Colors.blue),
                 if (methods.isNotEmpty)
                   _badge('HT: $methods', AppColors.success),
                 if (scheduledBlock.isNotEmpty)
@@ -179,82 +220,105 @@ class CustomerCard extends StatelessWidget {
                         ? AppColors.primary
                         : AppColors.success,
                   ),
-                if (phone.isNotEmpty)
-                  InkWell(
-                    onTap: onPhone,
-                    borderRadius: BorderRadius.circular(4),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.grey.shade800.withValues(alpha: 0.12),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.phone,
-                            size: 12,
-                            color: Colors.grey.shade800,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            'SĐT: $phone',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.grey.shade800,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
               ],
             ),
-            const SizedBox(height: 6),
-            if (address.isNotEmpty && address != '#N/A')
-              Text(
-                address,
-                style: const TextStyle(
-                  fontSize: 13,
-                  color: AppColors.textSecondary,
+            if (phone.isNotEmpty || address.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (phone.isNotEmpty)
+                      InkWell(
+                        onTap: onPhone,
+                        borderRadius: BorderRadius.circular(6),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 2),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                Icons.phone_outlined,
+                                size: 14,
+                                color: AppColors.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                phone,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: AppColors.textPrimary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (address.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(
+                              Icons.location_on_outlined,
+                              size: 14,
+                              color: AppColors.textSecondary,
+                            ),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                address,
+                                style: const TextStyle(
+                                  fontSize: 11.5,
+                                  color: AppColors.textSecondary,
+                                  height: 1.3,
+                                ),
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                  ],
                 ),
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
               ),
             if (note.isNotEmpty)
               Container(
-                margin: const EdgeInsets.only(top: 4),
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                margin: const EdgeInsets.only(top: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
-                  color: Colors.amber.shade100,
-                  borderRadius: BorderRadius.circular(6),
+                  color: Colors.amber.shade100.withValues(alpha: 0.8),
+                  borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
                   children: [
                     const Icon(
                       Icons.sticky_note_2_outlined,
-                      size: 16,
+                      size: 14,
                       color: Colors.brown,
                     ),
-                    const SizedBox(width: 4),
+                    const SizedBox(width: 6),
                     Expanded(
                       child: Text(
-                        'Ghi chú: $note',
+                        note,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          fontSize: 13,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w600,
+                          color: Color(0xFF78350F),
                         ),
                       ),
                     ),
                   ],
                 ),
               ),
-            const Divider(height: 22, color: AppColors.border),
+            const Divider(height: 20, color: AppColors.border),
             Wrap(
               spacing: 6,
               runSpacing: 6,
@@ -262,22 +326,30 @@ class CustomerCard extends StatelessWidget {
               children: [
                 ElevatedButton.icon(
                   onPressed: () => _showPaymentOptions(context, status),
-                  icon: const Icon(Icons.payments_outlined, size: 18),
-                  label: const Text('Thu tiền'),
+                  icon: const Icon(Icons.payments_outlined, size: 17),
+                  label: Text(status == 1 || status == 2 || status == 3
+                      ? 'Đổi trạng thái'
+                      : 'Thu tiền'),
                   style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(0, 40),
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    minimumSize: const Size(0, 38),
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    textStyle: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
                 OutlinedButton(
                   onPressed: () => onStatus(status == 4 ? 0 : 4),
                   style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(0, 40),
+                    minimumSize: const Size(0, 38),
                     side: const BorderSide(color: AppColors.border),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: BorderRadius.circular(10),
                     ),
                     foregroundColor: AppColors.textPrimary,
+                    padding: const EdgeInsets.symmetric(horizontal: 11),
+                    textStyle: const TextStyle(fontSize: 12),
                   ),
                   child: Text(status == 4 ? 'Bỏ hẹn' : 'Hẹn lại'),
                 ),
@@ -287,6 +359,7 @@ class CustomerCard extends StatelessWidget {
                     color: AppColors.textSecondary,
                     tooltip: 'Mở Google Maps chỉ đường tới khách',
                     onPressed: onOpenMaps,
+                    visualDensity: VisualDensity.compact,
                   ),
                 IconButton(
                   icon: Icon(
@@ -299,6 +372,7 @@ class CustomerCard extends StatelessWidget {
                       : AppColors.textSecondary,
                   tooltip: 'Lưu vị trí GPS tại nhà khách',
                   onPressed: onSaveLocation,
+                  visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
                   icon: const Icon(
@@ -307,6 +381,7 @@ class CustomerCard extends StatelessWidget {
                   ),
                   tooltip: 'Sửa Hình thức / Ghi chú',
                   onPressed: onEdit,
+                  visualDensity: VisualDensity.compact,
                 ),
               ],
             ),
@@ -314,6 +389,16 @@ class CustomerCard extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  String _visibleText(Object? value) {
+    final text = (value ?? '').toString().trim();
+    if (const {'#NA', '#N/A', 'NA', 'N/A', 'NULL', 'UNDEFINED'}.contains(
+      text.toUpperCase(),
+    )) {
+      return '';
+    }
+    return text;
   }
 
   Future<void> _showPaymentOptions(

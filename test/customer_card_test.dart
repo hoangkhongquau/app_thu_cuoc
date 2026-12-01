@@ -56,8 +56,8 @@ void main() {
       ),
     );
 
-    expect(find.text('ACCT-01'), findsNWidgets(2));
-    await tester.tap(find.text('ACCT-01').last);
+    expect(find.text('ACCT-01'), findsOneWidget);
+    await tester.tap(find.text('ACCT-01'));
     expect(copyCount, 1);
 
     await tester.tap(find.text('Thu tiền'));
@@ -66,6 +66,46 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(updatedStatus, 3);
+  });
+
+  testWidgets('hides spreadsheet placeholders and duplicate account names', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: CustomerCard(
+            customer: {
+              'ma_tb': 'ACCT-03',
+              'ho_ten': 'ACCT-03',
+              'khu_vuc': '#NA',
+              'dich_vu': 'N/A',
+              'hinh_thuc': 'NA',
+              'du_kien_chan': '#N/A',
+              'trang_thai_tb': 'Bình thường, #NA',
+              'sdt': '#NA',
+              'dia_chi': 'NA',
+              'ghi_chu': 'N/A',
+            },
+            today: '2026-12-01',
+            distanceLabel: null,
+            onCopyAccount: _noop,
+            onPhone: _noop,
+            onStatus: _ignoreStatus,
+            onSaveLocation: _noop,
+            onOpenMaps: _noop,
+            onEdit: _noop,
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('ACCT-03'), findsOneWidget);
+    expect(find.text('#NA'), findsNothing);
+    expect(find.text('#N/A'), findsNothing);
+    expect(find.text('N/A'), findsNothing);
+    expect(find.text('NA'), findsNothing);
+    expect(find.text('Bình thường'), findsOneWidget);
   });
 }
 

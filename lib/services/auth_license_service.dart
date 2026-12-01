@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -7,6 +6,8 @@ import 'package:device_info_plus/device_info_plus.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+import 'google_account_service.dart';
 
 class LicenseAccessException implements Exception {
   const LicenseAccessException(this.message);
@@ -46,14 +47,10 @@ class AuthLicenseService {
   Completer<void>? _pendingAuthenticationSetup;
 
   static Map<String, Object> trialProfileData({
-    required String fullName,
-    required String email,
     required String deviceId,
     DateTime? now,
   }) {
     return {
-      'ho_ten': fullName.trim(),
-      'email': email.trim(),
       'expire_at': Timestamp.fromDate(
         (now ?? DateTime.now()).add(trialDuration).toUtc(),
       ),
@@ -92,14 +89,7 @@ class AuthLicenseService {
       await _firestore
           .collection('users')
           .doc(user.uid)
-          .set(
-            trialProfileData(
-              fullName: normalizedName,
-              email: normalizedEmail,
-              deviceId: deviceId,
-              now: registeredAt,
-            ),
-          );
+          .set(trialProfileData(deviceId: deviceId, now: registeredAt));
       await _saveOfflineLicense(user.uid, expireAt, DateTime.now().toUtc());
       succeeded = true;
       return credential;
@@ -162,69 +152,60 @@ class AuthLicenseService {
     }
   }
 
-  Future<bool> hasNotebookBackup(String userId) async {
-    final snapshot = await _firestore
-        .collection('users')
-        .doc(userId)
-        .collection('backups')
-        .doc('notebook')
-        .get();
-    if (snapshot.data()?['contents'] is String) return true;
-    final syncState = await _firestore
-        .collection('users')
-        .doc(userId)
-        .collection('sync_state')
-        .doc('current')
-        .get();
-    final syncedCount = syncState.data()?['customer_count'];
-    return syncedCount is num && syncedCount > 0;
-  }
+  Future<UserCredential> loginWithGoogle() async {
+    final deviceId = await getActiveDeviceId();
+    final pending = _startAuthenticationSetup();
+    UserCredential? credential;
+    var succeeded = false;
+    try {
+      final account = await GoogleAccountService.instance.signInAccount();
+      if (account == null) {
+        throw const LicenseAccessException('Đã hủy đăng nhập Google.');
+      }
+      final googleAuthentication = await account.authentication;
+      final idToken = googleAuthentication.idToken;
+      if (idToken == null || idToken.isEmpty) {
+        throw const LicenseAccessException(
+          'Google không cấp ID token. Hãy kiểm tra cấu hình OAuth của ứng dụng.',
+        );
+      }
 
-  Future<String?> downloadNotebookBackup(String userId) async {
-    final syncedCustomers = await _firestore
-        .collection('users')
-        .doc(userId)
-        .collection('sync_customers')
-        .get();
-    if (syncedCustomers.docs.isNotEmpty) {
-      return const JsonEncoder.withIndent('  ').convert({
-        'format': 'app_thu_cuoc_notebook_backup',
-        'version': 2,
-        'exported_at': DateTime.now().toIso8601String(),
-        'customers': syncedCustomers.docs.map((document) {
-          final customer = document.data();
-          return {
-            'ma_tb': customer['ma_tb'],
-            'khu_vuc': customer['khu_vuc'] ?? '',
-            'hinh_thuc': customer['hinh_thuc'] ?? '',
-            'ghi_chu': customer['ghi_chu'] ?? '',
-            'lat': customer['latitude'],
-            'lng': customer['longitude'],
-          };
-        }).toList(),
-      });
+      credential = await _auth.signInWithCredential(
+        GoogleAuthProvider.credential(
+          idToken: idToken,
+          accessToken: googleAuthentication.accessToken,
+        ),
+      );
+      final user = credential.user;
+      if (user == null) {
+        throw StateError('Firebase signed in without a user.');
+      }
+
+      final userDocument = _firestore.collection('users').doc(user.uid);
+      final snapshot = await userDocument.get(
+        const GetOptions(source: Source.server),
+      );
+      final now = DateTime.now().toUtc();
+      final profile = snapshot.data();
+      final DateTime expireAt;
+      if (!snapshot.exists || profile == null) {
+        expireAt = now.add(trialDuration);
+        await userDocument.set(trialProfileData(deviceId: deviceId, now: now));
+      } else {
+        expireAt = _validateRemoteProfile(profile, now);
+        await userDocument.update({'active_device_id': deviceId});
+      }
+
+      await _saveOfflineLicense(user.uid, expireAt, now);
+      succeeded = true;
+      return credential;
+    } finally {
+      await _finishAuthenticationSetup(
+        pending,
+        succeeded: succeeded,
+        uid: credential?.user?.uid,
+      );
     }
-
-    final snapshot = await _firestore
-        .collection('users')
-        .doc(userId)
-        .collection('backups')
-        .doc('notebook')
-        .get();
-    final contents = snapshot.data()?['contents'];
-    return contents is String ? contents : null;
-  }
-
-  Future<void> uploadNotebookBackup(String userId, String contents) {
-    return _firestore
-        .collection('users')
-        .doc(userId)
-        .collection('backups')
-        .doc('notebook')
-        .set({
-          'contents': contents,
-          'updated_at': FieldValue.serverTimestamp(),
-        });
   }
 
   Future<void> sendPasswordResetEmail(String email) {

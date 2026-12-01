@@ -9,8 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
-import 'package:path/path.dart' as p;
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:sqflite/sqflite.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -19,9 +17,12 @@ import '../services/db_helper.dart';
 import '../services/auth_license_service.dart';
 import '../services/cloud_sync_service.dart';
 import '../services/excel_parser.dart';
+import '../services/google_account_service.dart';
+import '../services/payment_reminder_message.dart';
 import '../services/search_normalizer.dart';
 import '../theme/app_theme.dart';
 import '../widgets/customer_card.dart';
+import 'task_notes_screen.dart';
 import 'quick_assign_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -154,6 +155,7 @@ class _NoteMethodDialogState extends State<_NoteMethodDialog> {
 class _HomeScreenState extends State<HomeScreen> {
   List<Map<String, dynamic>> _allData = [];
   List<Map<String, dynamic>> _filteredData = [];
+  List<Map<String, dynamic>> _renewals = [];
   int _soTayCount = 0;
   int _cashTotal = 0;
   int _debtTotal = 0;
@@ -162,16 +164,23 @@ class _HomeScreenState extends State<HomeScreen> {
   int _todayActivityCount = 0;
   bool _hasCloudChanges = false;
   bool _isSyncing = false;
+  bool _isTaskNotesSyncing = false;
   bool _isSigningOut = false;
   bool _nearbyMode = false;
   bool _isLocating = false;
+  int _selectedTabIndex = 0;
+  int _taskNotesPendingCount = 0;
+  final _taskNotesKey = GlobalKey<TaskNotesScreenState>();
   Position? _myPos;
   double? _radiusMeters = 500;
   int _statusBeforeNearby = -1;
 
   String _searchQuery = '';
   final _searchController = TextEditingController();
+  final _renewalSearchController = TextEditingController();
   Timer? _searchDebounce;
+  String _renewalSearchQuery = '';
+  String _renewalFilter = 'all';
   String _selectedArea = 'Tất cả';
   String _selectedMethod =
       'Có đánh dấu HT'; // Mặc định lọc khách có đánh dấu TT/CK/HD...
@@ -197,6 +206,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _searchDebounce?.cancel();
     _searchController.dispose();
+    _renewalSearchController.dispose();
     super.dispose();
   }
 
@@ -224,6 +234,7 @@ class _HomeScreenState extends State<HomeScreen> {
       [userId],
     );
     final int stCount = Sqflite.firstIntValue(soTayRows) ?? 0;
+    final renewals = await DbHelper.getRenewals();
 
     final data = rows
         .map((row) {
@@ -249,6 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (!mounted) return;
     setState(() {
       _allData = data;
+      _renewals = renewals;
       _soTayCount = stCount;
       _filteredData = _filterData(data);
       _hasCloudChanges = hasCloudChanges;
@@ -392,6 +404,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
     setState(() => _isSigningOut = true);
     try {
+      await GoogleAccountService.instance.signOut();
       await FirebaseAuth.instance.signOut();
       DbHelper.clearCurrentUserId();
     } on FirebaseAuthException catch (error) {
@@ -408,6 +421,149 @@ class _HomeScreenState extends State<HomeScreen> {
       context,
     ).push<bool>(MaterialPageRoute(builder: (_) => const QuickAssignScreen()));
     if (completed == true && mounted) await _loadData();
+  }
+
+  void _openLinkedCustomer(String account) {
+    setState(() {
+      _selectedTabIndex = 0;
+      _selectedStatus = -1;
+      _selectedArea = 'Tất cả';
+      _selectedMethod = 'Tất cả';
+      _searchQuery = account;
+      _searchController.text = account;
+      _filteredData = _filterData(_allData);
+    });
+  }
+
+  Widget _buildTaskNotesTab() => TaskNotesScreen(
+    key: _taskNotesKey,
+    onOpenCustomer: _openLinkedCustomer,
+    onPendingCountChanged: (count) {
+      if (mounted && count != _taskNotesPendingCount) {
+        setState(() => _taskNotesPendingCount = count);
+      }
+    },
+    onSyncStateChanged: (syncing) {
+      if (mounted && syncing != _isTaskNotesSyncing) {
+        setState(() => _isTaskNotesSyncing = syncing);
+      }
+    },
+  );
+
+  Future<void> _showRenewalEditor({
+    Map<String, dynamic>? renewal,
+    DateTime? renewalDate,
+  }) async {
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) => _RenewalEditorSheet(
+        initialRenewal: renewal,
+        initialDate: renewalDate,
+        onSave: (values) => DbHelper.saveRenewal(
+          id: values['id'] as String?,
+          account: values['ma_tb'] as String,
+          name: values['ho_ten'] as String,
+          phone: values['sdt'] as String,
+          address: values['dia_chi'] as String,
+          note: values['ghi_chu'] as String,
+          renewalDate: values['ngay_gia_han'] as DateTime,
+          months: values['so_thang'] as int,
+        ),
+      ),
+    );
+    if (saved == true && mounted) {
+      await _loadData();
+      _showMessage('Đã lưu thông tin gia hạn.');
+    }
+  }
+
+  Future<void> _continueRenewal(Map<String, dynamic> renewal) async {
+    final today = DateTime.now();
+    final todayOnly = DateTime(today.year, today.month, today.day);
+    final expiry = DateTime.parse(renewal['ngay_het_han'] as String);
+    final nextStart = expiry.isAfter(todayOnly) ? expiry : todayOnly;
+    await _showRenewalEditor(renewal: renewal, renewalDate: nextStart);
+  }
+
+  Future<void> _confirmDeleteRenewal(Map<String, dynamic> renewal) async {
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Xóa khách gia hạn?'),
+        content: Text(
+          'Xóa thông tin gia hạn của ${renewal['ho_ten']} '
+          '(${renewal['ma_tb']}) khỏi danh sách?',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Xóa'),
+          ),
+        ],
+      ),
+    );
+    if (shouldDelete != true || !mounted) return;
+    try {
+      await DbHelper.deleteRenewal(renewal['id'] as String);
+      await _loadData();
+      _showMessage('Đã xóa khách khỏi danh sách gia hạn.');
+    } on Exception catch (error) {
+      _showMessage('Không thể xóa khách gia hạn: $error');
+    }
+  }
+
+  Future<void> _showRenewalPhoneActions(Map<String, dynamic> renewal) async {
+    final phone = (renewal['sdt'] ?? '').toString().trim();
+    if (phone.isEmpty) return;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Wrap(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.copy_rounded),
+              title: const Text('Sao chép số điện thoại'),
+              onTap: () => Navigator.pop(context, 'copy'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.call_rounded),
+              title: const Text('Gọi điện'),
+              onTap: () => Navigator.pop(context, 'call'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.sms_outlined),
+              title: const Text('Nhắn tin gia hạn'),
+              onTap: () => Navigator.pop(context, 'sms'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    if (action == 'copy') {
+      await _copyText('SĐT', phone);
+    } else if (action == 'call') {
+      await _launchContactUri(Uri(scheme: 'tel', path: phone), 'gọi điện');
+    } else if (action == 'sms') {
+      final name = (renewal['ho_ten'] ?? '').toString().trim();
+      final expiry = DateFormat(
+        'dd/MM/yyyy',
+      ).format(DateTime.parse(renewal['ngay_het_han'] as String));
+      final message =
+          'Xin chào $name, dịch vụ của quý khách dự kiến hết hạn ngày '
+          '$expiry. Vui lòng liên hệ để được hỗ trợ gia hạn.';
+      await _launchContactUri(
+        Uri(scheme: 'sms', path: phone, queryParameters: {'body': message}),
+        'nhắn tin',
+      );
+    }
   }
 
   Future<void> _showRenewalDialog() async {
@@ -531,6 +687,7 @@ class _HomeScreenState extends State<HomeScreen> {
     if (position == null || !mounted) return;
 
     final database = await DbHelper.db;
+    final updatedAt = DateTime.now().toIso8601String();
     await database.insert('so_tay_khach_hang', {
       'user_id': DbHelper.currentUserId,
       'ma_tb': item['ma_tb'],
@@ -545,13 +702,13 @@ class _HomeScreenState extends State<HomeScreen> {
       'latitude': position.latitude,
       'longitude': position.longitude,
       'co_thay_doi': 1,
+      'updated_at': updatedAt,
     }, conflictAlgorithm: ConflictAlgorithm.replace);
     if (!mounted) return;
     _updateCustomerInMemory(item['ma_tb'].toString(), {
       'latitude': position.latitude,
       'longitude': position.longitude,
     });
-    await CloudSyncService.instance.markLocalChanged();
     setState(() => _hasCloudChanges = true);
     _showMessage('Đã lưu vị trí GPS cho thuê bao ${item['ma_tb']}.');
   }
@@ -689,6 +846,8 @@ class _HomeScreenState extends State<HomeScreen> {
       'trang_thai': previousCustomer?['trang_thai'] ?? 0,
       'ngay_cap_nhat': previousCustomer?['ngay_cap_nhat'] ?? '',
       'gio_cap_nhat': previousCustomer?['gio_cap_nhat'] ?? '',
+      'co_thay_doi': previousCustomer?['co_thay_doi'] ?? 0,
+      'updated_at': previousCustomer?['updated_at'],
     };
 
     final now = DateTime.now();
@@ -698,18 +857,23 @@ class _HomeScreenState extends State<HomeScreen> {
       'trang_thai': newStatus,
       'ngay_cap_nhat': newStatus == 0 ? '' : today,
       'gio_cap_nhat': newStatus == 0 ? '' : timeStr,
+      'co_thay_doi': 1,
+      'updated_at': now.toIso8601String(),
     };
 
     _updateCustomerInMemory(maTb, changes);
 
     try {
       final database = await DbHelper.db;
-      final updatedRows = await database.update(
-        'khach_hang',
-        changes,
-        where: 'user_id = ? AND ma_tb = ?',
-        whereArgs: [DbHelper.currentUserId, maTb],
-      );
+      final updatedRows = await database.transaction((transaction) async {
+        final updated = await transaction.update(
+          'khach_hang',
+          changes,
+          where: 'user_id = ? AND ma_tb = ?',
+          whereArgs: [DbHelper.currentUserId, maTb],
+        );
+        return updated;
+      });
       if (!mounted) return;
       if (updatedRows == 0) {
         _updateCustomerInMemory(maTb, previousValues);
@@ -718,6 +882,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
 
       _updateCustomerInMemory(maTb, const {}, removeIfNoLongerActive: true);
+      setState(() => _hasCloudChanges = true);
       _showMessage('Đã cập nhật trạng thái thu.');
     } on Exception catch (error) {
       if (!mounted) return;
@@ -761,9 +926,14 @@ class _HomeScreenState extends State<HomeScreen> {
     } else if (action == 'call') {
       await _launchContactUri(Uri(scheme: 'tel', path: phone), 'gọi điện');
     } else if (action == 'sms') {
-      final message = name.isEmpty
-          ? 'Kính nhờ quý khách thanh toán cước còn tồn $amount. Xin cảm ơn.'
-          : 'Kính nhờ $name thanh toán cước còn tồn $amount. Xin cảm ơn.';
+      final message = buildPaymentReminderMessage(
+        account: (customer['ma_tb'] ?? '').toString(),
+        customerName: name,
+        address: (customer['dia_chi'] ?? '').toString(),
+        service: (customer['dich_vu'] ?? '').toString(),
+        amount: amount,
+        scheduledBlockDate: (customer['du_kien_chan'] ?? '').toString(),
+      );
       await _launchContactUri(
         Uri(scheme: 'sms', path: phone, queryParameters: {'body': message}),
         'nhắn tin',
@@ -794,38 +964,42 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _showCloudSyncDialog() async {
     if (_isSyncing) return;
-    late final CloudSyncSnapshot snapshot;
+    late final MergePreview preview;
     try {
-      snapshot = await CloudSyncService.instance.getSnapshot();
+      preview = await CloudSyncService.instance.previewSync();
     } on Exception catch (error) {
-      _showMessage('Không thể kiểm tra dữ liệu đồng bộ: $error');
+      _showMessage('Không thể kiểm tra dữ liệu đồng bộ Google Drive: $error');
       return;
     }
     if (!mounted) return;
 
-    final request = await showDialog<_CloudSyncRequest>(
+    final request = await showDialog<_CloudSyncChoice>(
       context: context,
-      builder: (context) => _CloudSyncDialog(snapshot: snapshot),
+      builder: (context) => _CloudSyncDialog(preview: preview),
     );
-    if (request == null || !mounted) return;
+    if (request == null || request == _CloudSyncChoice.cancel || !mounted) {
+      return;
+    }
+
+    final selectedSnapshot = switch (request) {
+      _CloudSyncChoice.merge => preview.mergedData,
+      _CloudSyncChoice.useDeviceCycle => preview.localSnapshot!,
+      _CloudSyncChoice.useDriveCycle => preview.cloudSnapshot!,
+      _CloudSyncChoice.cancel => preview.mergedData,
+    };
+    if (preview.hasBillingCycleMismatch && request != _CloudSyncChoice.merge) {
+      selectedSnapshot['gia_han'] = preview.mergedData['gia_han'];
+    }
 
     setState(() => _isSyncing = true);
     try {
-      if (request.action == _CloudSyncAction.upload) {
-        await CloudSyncService.instance.upload();
-        final hasPendingChanges = await CloudSyncService.instance
-            .hasPendingChanges();
-        if (mounted) setState(() => _hasCloudChanges = hasPendingChanges);
-        _showMessage('Đã đẩy Sổ tay lên mây.');
-      } else {
-        await CloudSyncService.instance.download(merge: request.merge);
-        await _loadData();
-        _showMessage(
-          request.merge
-              ? 'Đã gộp dữ liệu Sổ tay từ mây vào máy.'
-              : 'Đã thay thế Sổ tay trên máy bằng dữ liệu từ mây.',
-        );
-      }
+      await CloudSyncService.instance.commitSync(
+        selectedSnapshot,
+        allowBillingCycleReplacement: preview.hasBillingCycleMismatch,
+      );
+      await _loadData();
+      if (mounted) setState(() => _hasCloudChanges = false);
+      _showMessage('Đã đồng bộ máy và Google Drive theo dữ liệu đã đối chiếu.');
     } on Exception catch (error) {
       _showMessage('Đồng bộ thất bại: $error');
     } finally {
@@ -860,30 +1034,33 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final database = await DbHelper.db;
     final String maTb = item['ma_tb'].toString();
+    final updatedAt = DateTime.now().toIso8601String();
 
     // Cập nhật đồng thời vào bảng hiện tại và Sổ tay vĩnh viễn
-    await database.update(
-      'khach_hang',
-      {'hinh_thuc': result.method, 'ghi_chu': result.note, 'co_thay_doi': 1},
-      where: 'user_id = ? AND ma_tb = ?',
-      whereArgs: [DbHelper.currentUserId, maTb],
-    );
-    await database.insert('so_tay_khach_hang', {
-      'user_id': DbHelper.currentUserId,
-      'ma_tb': maTb,
-      'ho_ten': item['ho_ten'] ?? '',
-      'dia_chi': item['dia_chi'] ?? '',
-      'sdt': item['sdt'] ?? '',
-      'dich_vu': item['dich_vu'] ?? '',
-      'to_thu_goc': item['to_thu_goc'] ?? '',
-      'khu_vuc': item['khu_vuc'] ?? '',
-      'hinh_thuc': result.method,
-      'ghi_chu': result.note,
-      'latitude': result.clearCoordinates ? null : item['latitude'],
-      'longitude': result.clearCoordinates ? null : item['longitude'],
-      'co_thay_doi': 1,
-    }, conflictAlgorithm: ConflictAlgorithm.replace);
-    await CloudSyncService.instance.markLocalChanged();
+    await database.transaction((transaction) async {
+      await transaction.update(
+        'khach_hang',
+        {'hinh_thuc': result.method, 'ghi_chu': result.note, 'co_thay_doi': 1},
+        where: 'user_id = ? AND ma_tb = ?',
+        whereArgs: [DbHelper.currentUserId, maTb],
+      );
+      await transaction.insert('so_tay_khach_hang', {
+        'user_id': DbHelper.currentUserId,
+        'ma_tb': maTb,
+        'ho_ten': item['ho_ten'] ?? '',
+        'dia_chi': item['dia_chi'] ?? '',
+        'sdt': item['sdt'] ?? '',
+        'dich_vu': item['dich_vu'] ?? '',
+        'to_thu_goc': item['to_thu_goc'] ?? '',
+        'khu_vuc': item['khu_vuc'] ?? '',
+        'hinh_thuc': result.method,
+        'ghi_chu': result.note,
+        'latitude': result.clearCoordinates ? null : item['latitude'],
+        'longitude': result.clearCoordinates ? null : item['longitude'],
+        'co_thay_doi': 1,
+        'updated_at': updatedAt,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+    });
     _updateCustomerInMemory(maTb, {
       'hinh_thuc': result.method,
       'ghi_chu': result.note,
@@ -945,8 +1122,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _pickAndImportFile() async {
-    // Hỏi người dùng loại file muốn nạp: Đầu kỳ hay Tồn cước hàng ngày
-    final bool? isTonCuoc = await showDialog<bool>(
+    final mode = await showDialog<ImportFileMode>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text(
@@ -967,9 +1143,34 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 12),
             const Text(
-              '• File Đầu Kỳ / File Cũ: Nạp toàn bộ danh sách và tự động học các cột Hình thức, Ghi chú lưu vào Sổ tay.\n'
-              '• File Tồn Cước Hàng Ngày: Cập nhật tồn cước mới, tự động loại ra các thuê bao đã thu xong trên hệ thống.',
+              '• Đầu kỳ: cập nhật danh sách và số liệu kỳ cước.\n'
+              '• Tồn cước: cập nhật danh sách còn nợ và ẩn mã đã vắng khỏi file.\n'
+              '• Chỉ học Sổ tay: chỉ lưu thông tin/hình thức/ghi chú, không sửa kỳ cước.',
               style: TextStyle(fontSize: 13.5),
+            ),
+            const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, ImportFileMode.beginningBalance),
+                child: const Text('Nạp Đầu kỳ'),
+              ),
+            ),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: () => Navigator.pop(ctx, ImportFileMode.arrears),
+                child: const Text('Nạp Tồn cước ngày'),
+              ),
+            ),
+            SizedBox(
+              width: double.infinity,
+              child: TextButton(
+                onPressed: () =>
+                    Navigator.pop(ctx, ImportFileMode.notebookOnly),
+                child: const Text('Chỉ học Sổ tay'),
+              ),
             ),
           ],
         ),
@@ -978,121 +1179,286 @@ class _HomeScreenState extends State<HomeScreen> {
             onPressed: () => Navigator.pop(ctx, null),
             child: const Text('Hủy'),
           ),
-          OutlinedButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Nạp Đầu Kỳ / Học File Cũ'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Nạp Tồn Cước Ngày'),
-          ),
         ],
       ),
     );
 
-    if (isTonCuoc == null) return;
+    if (mode == null) return;
 
     final selectedFile = await FilePicker.pickFile(
       type: FileType.custom,
       allowedExtensions: ['xlsx', 'csv'],
     );
-    if (selectedFile != null) {
-      if (!mounted) return;
-      unawaited(
-        showDialog<void>(
-          context: context,
-          barrierDismissible: false,
-          builder: (context) => const AlertDialog(
-            content: Row(
-              children: [
-                CircularProgressIndicator(),
-                SizedBox(width: 20),
-                Expanded(child: Text('Đang đọc và nạp file...')),
-              ],
-            ),
-          ),
+    if (selectedFile == null || !mounted) return;
+
+    late final List<ParsedWorkbookSheet> workbook;
+    try {
+      workbook = await _withImportProgress(
+        'Đang đọc file...',
+        () async => ExcelParser.parseWorkbook(
+          selectedFile.name,
+          await selectedFile.readAsBytes(),
         ),
       );
-      ImportResult? importResult;
-      String? importError;
-      try {
-        final bytes = await selectedFile.readAsBytes();
-        final sheets = await ExcelParser.parseFileToSheets(
-          selectedFile.name,
-          bytes,
-        );
-        importResult = await DbHelper.importRowsList(
-          sheets,
+    } on Exception catch (error) {
+      _showMessage('Không thể đọc file: $error');
+      return;
+    }
+
+    final sheets = workbook.map((sheet) => sheet.rows).toList();
+    final validIndexes = DbHelper.findImportableSheetIndexes(sheets);
+    if (validIndexes.isEmpty) {
+      _showMessage(
+        'Không tìm thấy sheet có dòng tiêu đề "Số thuê bao" hoặc "Mã account".',
+      );
+      return;
+    }
+    final selectedIndexes = validIndexes.length == 1
+        ? validIndexes
+        : await _chooseImportSheets(validIndexes, workbook);
+    if (selectedIndexes == null || selectedIndexes.isEmpty || !mounted) return;
+    final selectedSheets = [for (final index in selectedIndexes) sheets[index]];
+    final isTonCuoc = mode == ImportFileMode.arrears;
+    final notebookOnly = mode == ImportFileMode.notebookOnly;
+
+    late final ImportPreview preview;
+    try {
+      preview = await DbHelper.previewImportRowsList(
+        selectedSheets,
+        isTonCuocFile: isTonCuoc,
+        notebookOnly: notebookOnly,
+      );
+    } on Exception catch (error) {
+      _showMessage('Không thể xem trước dữ liệu: $error');
+      return;
+    }
+    if (!mounted) return;
+    if (preview.totalAccounts == 0) {
+      _showMessage('Sheet đã chọn không có mã thuê bao để nạp.');
+      return;
+    }
+    final confirmation = await _confirmImport(preview, mode);
+    if (confirmation == null || !mounted) return;
+
+    late final ImportResult importResult;
+    String? monthlyBackupError;
+    try {
+      importResult = await _withImportProgress('Đang lưu dữ liệu...', () async {
+        if (mode == ImportFileMode.beginningBalance &&
+            await DbHelper.hasLocalCustomerData()) {
+          try {
+            final beforeImport = await CloudSyncService.instance.previewSync();
+            if (beforeImport.hasBillingCycleMismatch) {
+              throw Exception(
+                'Kỳ cước trên máy và Google Drive khác nhau. Hãy mở Đồng bộ '
+                'để chọn bộ dữ liệu cần thay thế trước khi nạp đầu kỳ.',
+              );
+            }
+            await CloudSyncService.instance.commitSync(
+              beforeImport.mergedData,
+              createMonthlySnapshot: true,
+            );
+          } on Exception catch (error) {
+            monthlyBackupError = error.toString();
+          }
+        }
+        final result = await DbHelper.importRowsList(
+          selectedSheets,
           isTonCuocFile: isTonCuoc,
+          notebookOnly: notebookOnly,
+          updateCurrentForAllSheets: true,
+          amountsInThousands: confirmation.amountsInThousands,
         );
-        await CloudSyncService.instance.markLocalChanged();
         await _loadData();
-      } on Exception catch (error) {
-        importError = error.toString();
-      } finally {
-        if (mounted) Navigator.of(context, rootNavigator: true).pop();
-      }
-      if (!mounted) return;
-      if (importError != null) {
-        _showMessage('Không thể nạp file: $importError');
-        return;
-      }
-      if (importResult == null) return;
-      if (importResult.missingFrequentCustomers.isNotEmpty) {
-        await _showMissingFrequentCustomers(
-          importResult.missingFrequentCustomers,
-        );
-      }
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              isTonCuoc
-                  ? 'Đã đồng bộ file Tồn cước '
-                        '(${importResult.processedCount} thuê bao còn tồn)!'
-                  : 'Đã nạp Đầu kỳ & lưu Sổ tay '
-                        '(${importResult.processedCount} thuê bao)!',
+        return result;
+      });
+    } on Exception catch (error) {
+      _showMessage('Không thể nạp file: $error');
+      return;
+    }
+    if (!mounted) return;
+
+    final importSummary = switch (mode) {
+      ImportFileMode.arrears =>
+        'Đã nạp Tồn cước (${importResult.processedCount} thuê bao còn tồn).',
+      ImportFileMode.notebookOnly =>
+        'Đã học Sổ tay (${importResult.processedCount} thuê bao); kỳ cước không thay đổi.',
+      ImportFileMode.beginningBalance =>
+        'Đã nạp Đầu kỳ (${importResult.processedCount} thuê bao).',
+    };
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          monthlyBackupError == null
+              ? importSummary
+              : '$importSummary\nKhông tạo được bản chốt tháng trên Google Drive: '
+                    '$monthlyBackupError',
+        ),
+      ),
+    );
+    if (mode == ImportFileMode.beginningBalance) {
+      await _showCloudSyncDialog();
+    }
+    if (importResult.missingFrequentCustomers.isNotEmpty && mounted) {
+      await _showMissingFrequentCustomers(
+        importResult.missingFrequentCustomers,
+      );
+    }
+  }
+
+  Future<T> _withImportProgress<T>(
+    String message,
+    Future<T> Function() task,
+  ) async {
+    unawaited(
+      showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (context) => AlertDialog(
+          content: Row(
+            children: [
+              const CircularProgressIndicator(),
+              const SizedBox(width: 20),
+              Expanded(child: Text(message)),
+            ],
+          ),
+        ),
+      ),
+    );
+    try {
+      return await task();
+    } finally {
+      if (mounted) Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
+  Future<List<int>?> _chooseImportSheets(
+    List<int> validIndexes,
+    List<ParsedWorkbookSheet> workbook,
+  ) {
+    return showDialog<List<int>>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Chọn sheet cần nạp'),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final index in validIndexes)
+                ListTile(
+                  title: Text(workbook[index].name),
+                  onTap: () => Navigator.pop(context, [index]),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, validIndexes),
+            child: const Text('Gộp tất cả sheet'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<_ImportConfirmation?> _confirmImport(
+    ImportPreview preview,
+    ImportFileMode mode,
+  ) {
+    return showDialog<_ImportConfirmation>(
+      context: context,
+      builder: (context) {
+        var amountsInThousands = false;
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Xem trước dữ liệu nạp'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Tổng mã đọc được: ${preview.totalAccounts}'),
+                  Text('Số mã mới: ${preview.newAccounts}'),
+                  Text(
+                    'Số mã sẽ bị ẩn (hết tồn): '
+                    '${mode == ImportFileMode.arrears ? preview.hiddenAccounts : 0}',
+                  ),
+                  const SizedBox(height: 8),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: amountsInThousands,
+                    onChanged: (value) => setDialogState(
+                      () => amountsInThousands = value ?? false,
+                    ),
+                    title: const Text(
+                      'File tính theo đơn vị nghìn đồng (x1.000)',
+                    ),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
+                  if (mode == ImportFileMode.notebookOnly)
+                    const Text(
+                      'Chế độ này chỉ ghi Sổ tay; bảng kỳ cước không bị thay đổi.',
+                    ),
+                  if (mode == ImportFileMode.arrears)
+                    const Text(
+                      'Mã vắng khỏi file sẽ được ẩn khỏi danh sách tồn, trừ '
+                      'trạng thái đã thu hoặc gạch chưa thu.',
+                    ),
+                ],
+              ),
             ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(
+                  context,
+                  _ImportConfirmation(amountsInThousands: amountsInThousands),
+                ),
+                child: const Text('Xác nhận nạp'),
+              ),
+            ],
           ),
         );
-      }
-    }
+      },
+    );
   }
 
   Future<void> _exportNotebookBackup() async {
     try {
-      final database = await DbHelper.db;
-      final customers = await database.query(
-        'so_tay_khach_hang',
-        columns: [
-          'ma_tb',
-          'khu_vuc',
-          'hinh_thuc',
-          'ghi_chu',
-          'latitude',
-          'longitude',
-        ],
-        where: 'user_id = ?',
-        whereArgs: [DbHelper.currentUserId],
-        orderBy: 'ma_tb ASC',
+      final snapshot = await DbHelper.readLocalSnapshot();
+      final customers = snapshot['so_tay'] as List<Map<String, dynamic>>;
+      final backup = DbHelper.encodeNotebookBackup(
+        customers,
+        kyCuoc: snapshot['ky_cuoc'] as List<Map<String, dynamic>>,
+        giaHan: snapshot['gia_han'] as List<Map<String, dynamic>>,
+        nhomGhiChu:
+            snapshot['nhom_ghi_chu'] as List<Map<String, dynamic>>,
+        ghiChu: snapshot['ghi_chu'] as List<Map<String, dynamic>>,
+        pretty: true,
+        ownerUid: snapshot['owner_uid'] as String?,
+        billingCycle: snapshot['billing_cycle'] as String?,
       );
-      final backup = DbHelper.encodeNotebookBackup(customers);
-      final directory = await getTemporaryDirectory();
-      final file = File(
-        p.join(
-          directory.path,
-          'So_Tay_Khach_Hang_${DateTime.now().microsecondsSinceEpoch}.json',
-        ),
-      );
-      await file.writeAsString(backup, encoding: utf8, flush: true);
-      await AuthLicenseService.instance.uploadNotebookBackup(
-        DbHelper.currentUserId,
-        backup,
-      );
+      final fileName =
+          'So_Tay_Khach_Hang_${DateTime.now().microsecondsSinceEpoch}.json';
       await SharePlus.instance.share(
         ShareParams(
-          files: [XFile(file.path)],
-          text: 'Bản sao lưu Sổ tay khách hàng',
+          files: [
+            XFile.fromData(
+              Uint8List.fromList(utf8.encode(backup)),
+              mimeType: 'application/json',
+            ),
+          ],
+          fileNameOverrides: [fileName],
+          text: 'Bản sao lưu dữ liệu và trạng thái thu',
         ),
       );
       _showMessage('Đã tạo bản sao lưu gồm ${customers.length} khách hàng.');
@@ -1102,6 +1468,48 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _restoreNotebookBackup() async {
+    final source = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Khôi phục bản sao lưu'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Hủy'),
+          ),
+        ],
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.cloud_download_outlined),
+              title: const Text('Chọn bản lưu trên Google Drive'),
+              onTap: () => Navigator.pop(context, 'cloud'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.restore),
+              title: const Text('Bản dự phòng cục bộ gần nhất'),
+              onTap: () => Navigator.pop(context, 'local'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.file_open_outlined),
+              title: const Text('Khôi phục từ file JSON'),
+              onTap: () => Navigator.pop(context, 'file'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (!mounted || source == null) return;
+    if (source == 'cloud') {
+      await _restoreCloudBackup();
+      return;
+    }
+    if (source == 'local') {
+      await _restoreLocalSafetyBackup();
+      return;
+    }
+
     try {
       final selectedFile = await FilePicker.pickFile(
         type: FileType.custom,
@@ -1113,77 +1521,234 @@ class _HomeScreenState extends State<HomeScreen> {
         utf8.decode(await selectedFile.readAsBytes()),
       );
       if (!mounted) return;
-      if (customers.isEmpty) {
+      final soTay = customers['so_tay'] as List<Map<String, dynamic>>;
+      final kyCuoc = customers['ky_cuoc'] as List<Map<String, dynamic>>;
+      if (soTay.isEmpty && kyCuoc.isEmpty) {
         _showMessage('File sao lưu không có dữ liệu khách hàng.');
         return;
       }
 
-      final shouldRestore = await showDialog<bool>(
+      final request = await showDialog<_CloudRestoreRequest>(
         context: context,
         builder: (context) => AlertDialog(
-          title: const Text('Khôi phục Sổ tay?'),
+          title: const Text('Khôi phục từ file?'),
           content: Text(
-            'Sẽ khôi phục ${customers.length} khách hàng. Hình thức, ghi chú '
-            'và tọa độ GPS cùng mã thuê bao sẽ được cập nhật; thông tin tên, '
-            'địa chỉ và trạng thái thu hiện có trên máy được giữ nguyên.',
+            'File có ${soTay.length} thuê bao trong Sổ tay và '
+            '${kyCuoc.length} trạng thái thu khác Chưa thu.',
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.of(context).pop(false),
+              onPressed: () => Navigator.of(context).pop(),
+              child: const Text('Hủy'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.of(
+                context,
+              ).pop(const _CloudRestoreRequest(backupId: '', merge: false)),
+              child: const Text('Thay toàn bộ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(
+                context,
+              ).pop(const _CloudRestoreRequest(backupId: '', merge: true)),
+              child: const Text('Gộp vào máy'),
+            ),
+          ],
+        ),
+      );
+      if (request == null || !mounted) return;
+
+      final restoreData = request.merge
+          ? DbHelper.mergeSnapshots(
+              await DbHelper.readLocalSnapshot(),
+              customers,
+            ).mergedData
+          : customers;
+      if (!request.merge) {
+        await DbHelper.saveLocalSnapshotBackup(
+          await DbHelper.readLocalSnapshot(),
+        );
+      }
+      await DbHelper.applySnapshot(restoreData, replace: true);
+      await _loadData();
+      _showMessage(
+        request.merge
+            ? 'Đã gộp bản sao lưu từ file vào máy.'
+            : 'Đã thay thế dữ liệu máy bằng bản sao lưu từ file.',
+      );
+    } on FormatException catch (error) {
+      _showMessage('File sao lưu không hợp lệ: ${error.message}');
+    } on Exception catch (error) {
+      _showMessage('Không thể khôi phục Sổ tay: $error');
+    }
+  }
+
+  Future<void> _restoreLocalSafetyBackup() async {
+    try {
+      final backup = await DbHelper.readLocalSnapshotBackup();
+      if (backup == null) {
+        _showMessage('Chưa có bản dự phòng cục bộ để khôi phục.');
+        return;
+      }
+      if (!mounted) return;
+      final soTay = backup['so_tay'] as List<Map<String, dynamic>>;
+      final kyCuoc = backup['ky_cuoc'] as List<Map<String, dynamic>>;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Khôi phục bản dự phòng cục bộ?'),
+          content: Text(
+            'Sẽ thay dữ liệu hiện tại bằng bản gần nhất đã lưu trên máy '
+            '(${soTay.length} thuê bao, ${kyCuoc.length} trạng thái thu).',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
               child: const Text('Hủy'),
             ),
             FilledButton(
-              onPressed: () => Navigator.of(context).pop(true),
+              onPressed: () => Navigator.pop(context, true),
               child: const Text('Khôi phục'),
             ),
           ],
         ),
       );
-      if (shouldRestore != true || !mounted) return;
-
-      final database = await DbHelper.db;
-      await database.transaction((transaction) async {
-        final batch = transaction.batch();
-        for (final customer in customers) {
-          final maTb = customer['ma_tb'] as String;
-          batch.insert('so_tay_khach_hang', {
-            'user_id': DbHelper.currentUserId,
-            'ma_tb': maTb,
-          }, conflictAlgorithm: ConflictAlgorithm.ignore);
-          batch.update(
-            'so_tay_khach_hang',
-            {
-              if ((customer['khu_vuc'] as String).isNotEmpty)
-                'khu_vuc': customer['khu_vuc'],
-              'hinh_thuc': customer['hinh_thuc'],
-              'ghi_chu': customer['ghi_chu'],
-              'latitude': customer['latitude'],
-              'longitude': customer['longitude'],
-              'co_thay_doi': 1,
-            },
-            where: 'user_id = ? AND ma_tb = ?',
-            whereArgs: [DbHelper.currentUserId, maTb],
-          );
-          batch.update(
-            'khach_hang',
-            {
-              'hinh_thuc': customer['hinh_thuc'],
-              'ghi_chu': customer['ghi_chu'],
-              'co_thay_doi': 1,
-            },
-            where: 'user_id = ? AND ma_tb = ?',
-            whereArgs: [DbHelper.currentUserId, maTb],
-          );
-        }
-        await batch.commit(noResult: true);
-      });
-      await CloudSyncService.instance.markLocalChanged();
+      if (confirmed != true || !mounted) return;
+      await DbHelper.restoreLocalSnapshotBackup();
       await _loadData();
-      _showMessage('Đã khôi phục ${customers.length} khách hàng vào Sổ tay.');
-    } on FormatException catch (error) {
-      _showMessage('File sao lưu không hợp lệ: ${error.message}');
+      _showMessage('Đã khôi phục bản dự phòng cục bộ.');
     } on Exception catch (error) {
-      _showMessage('Không thể khôi phục Sổ tay: $error');
+      _showMessage('Không thể khôi phục bản dự phòng cục bộ: $error');
+    }
+  }
+
+  Future<void> _restoreCloudBackup() async {
+    if (_isSyncing) return;
+    try {
+      final catalog = await CloudSyncService.instance.listBackups();
+      if (!mounted) return;
+      if (catalog.monthly.isEmpty && catalog.recent.isEmpty) {
+        _showMessage(
+          'Chưa có bản chốt tháng hoặc bản gần đây trên Google Drive.',
+        );
+        return;
+      }
+
+      final backupId = await showDialog<String>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Chọn mốc khôi phục'),
+          content: SizedBox(
+            width: double.maxFinite,
+            height: 360,
+            child: ListView(
+              children: [
+                if (catalog.monthly.isNotEmpty) ...[
+                  const ListTile(
+                    title: Text(
+                      'BẢN CHỐT THÁNG TRƯỚC',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  for (final entry in catalog.monthly)
+                    ListTile(
+                      leading: const Icon(Icons.calendar_month_outlined),
+                      title: Text(
+                        entry.id
+                            .replaceFirst('monthly_', '')
+                            .replaceAll('_', '/'),
+                      ),
+                      subtitle: Text(
+                        '${entry.summary['so_tay_count'] ?? 0} thuê bao',
+                      ),
+                      onTap: () => Navigator.pop(context, entry.id),
+                    ),
+                ],
+                if (catalog.recent.isNotEmpty) ...[
+                  const ListTile(
+                    title: Text(
+                      'CÁC BẢN GẦN ĐÂY',
+                      style: TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                  ),
+                  for (final entry in catalog.recent)
+                    ListTile(
+                      leading: const Icon(Icons.history),
+                      title: Text(
+                        entry.createdAt == null
+                            ? 'Bản ${entry.id.substring('recent_'.length)}'
+                            : DateFormat(
+                                'dd/MM/yyyy HH:mm',
+                              ).format(entry.createdAt!.toLocal()),
+                      ),
+                      subtitle: Text(
+                        '${entry.summary['so_tay_count'] ?? 0} thuê bao • '
+                        '${entry.summary['pending_count'] ?? 0} trạng thái thu dở',
+                      ),
+                      onTap: () => Navigator.pop(context, entry.id),
+                    ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+          ],
+        ),
+      );
+      if (backupId == null || !mounted) return;
+
+      final request = await showDialog<_CloudRestoreRequest>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Cách khôi phục'),
+          content: const Text(
+            'Gộp sẽ giữ dữ liệu chỉ có trên máy. Thay toàn bộ sẽ lưu một bản '
+            'dự phòng cục bộ trước khi thay thế.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Hủy'),
+            ),
+            OutlinedButton(
+              onPressed: () => Navigator.pop(
+                context,
+                _CloudRestoreRequest(backupId: backupId, merge: false),
+              ),
+              child: const Text('Thay toàn bộ'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(
+                context,
+                _CloudRestoreRequest(backupId: backupId, merge: true),
+              ),
+              child: const Text('Gộp vào máy'),
+            ),
+          ],
+        ),
+      );
+      if (request == null || !mounted) return;
+
+      setState(() => _isSyncing = true);
+      await CloudSyncService.instance.restoreBackup(
+        request.backupId,
+        merge: request.merge,
+      );
+      await _loadData();
+      if (mounted) setState(() => _hasCloudChanges = false);
+      _showMessage(
+        request.merge
+            ? 'Đã gộp bản sao lưu Google Drive vào máy.'
+            : 'Đã khôi phục bản Google Drive và lưu dự phòng cục bộ.',
+      );
+    } on Exception catch (error) {
+      _showMessage('Không thể khôi phục bản sao lưu Google Drive: $error');
+    } finally {
+      if (mounted && _isSyncing) setState(() => _isSyncing = false);
     }
   }
 
@@ -1238,12 +1803,17 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     String csvData = const ListToCsvConverter().convert(rows);
-    final dir = await getTemporaryDirectory();
-    final path = p.join(dir.path, 'Ket_Qua_Thu_Cuoc.csv');
-    final file = File(path);
-    await file.writeAsString('\uFEFF$csvData', encoding: utf8);
     await SharePlus.instance.share(
-      ShareParams(files: [XFile(path)], text: 'Báo cáo kết quả thu cước'),
+      ShareParams(
+        files: [
+          XFile.fromData(
+            Uint8List.fromList(utf8.encode('\uFEFF$csvData')),
+            mimeType: 'text/csv',
+          ),
+        ],
+        fileNameOverrides: ['Ket_Qua_Thu_Cuoc.csv'],
+        text: 'Báo cáo kết quả thu cước',
+      ),
     );
   }
 
@@ -1425,6 +1995,323 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  Future<void> _openQuickActions() async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (sheetContext) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(sheetContext).size.height * 0.88,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFCBD5E1),
+                        borderRadius: BorderRadius.circular(99),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Thao tác nhanh',
+                          style: TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: 'Đóng',
+                        onPressed: () => Navigator.pop(sheetContext),
+                        style: IconButton.styleFrom(
+                          backgroundColor: const Color(0xFFF1F5F9),
+                          foregroundColor: AppColors.textSecondary,
+                        ),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    crossAxisSpacing: 12,
+                    mainAxisSpacing: 12,
+                    childAspectRatio: 2.5,
+                    children: [
+                      _quickTile(
+                        sheetContext,
+                        title: 'Gắn nhanh HT',
+                        icon: Icons.bolt_rounded,
+                        color: AppColors.primary,
+                        action: 'quick_tag',
+                      ),
+                      _quickTile(
+                        sheetContext,
+                        title: 'Nhập file Đầu kỳ',
+                        icon: Icons.upload_file_rounded,
+                        color: const Color(0xFF2563EB),
+                        action: 'import',
+                      ),
+                      _quickTile(
+                        sheetContext,
+                        title: 'Xuất báo cáo',
+                        icon: Icons.file_download_outlined,
+                        color: const Color(0xFF059669),
+                        action: 'export',
+                      ),
+                      _quickTile(
+                        sheetContext,
+                        title: _isLocating
+                            ? 'Đang định vị...'
+                            : _nearbyMode
+                            ? 'Tắt tìm quanh đây'
+                            : 'Tìm nhà quanh đây',
+                        icon: Icons.near_me_outlined,
+                        color: const Color(0xFF8B5CF6),
+                        action: 'nearby',
+                        enabled: !_isLocating,
+                      ),
+                    ],
+                  ),
+                  if (_nearbyMode) ...[
+                    const SizedBox(height: 10),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 6,
+                      runSpacing: 4,
+                      children: [
+                        const Text(
+                          'Bán kính:',
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        _nearbyRadiusChip(sheetContext, 200, '200 m'),
+                        _nearbyRadiusChip(sheetContext, 500, '500 m'),
+                        _nearbyRadiusChip(sheetContext, 1000, '1 km'),
+                        _nearbyRadiusChip(sheetContext, null, 'Tất cả'),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  _sheetRowItem(
+                    sheetContext,
+                    title: _selectedStatus == 99
+                        ? 'Tắt tác động hôm nay'
+                        : 'Xem tác động hôm nay',
+                    icon: Icons.history_rounded,
+                    color: const Color(0xFFF59E0B),
+                    action: 'today',
+                    badge: '$_todayActivityCount',
+                    badgeColor: AppColors.primaryLight,
+                    badgeTextColor: AppColors.primary,
+                  ),
+                  const Divider(
+                    height: 18,
+                    color: AppColors.border,
+                    thickness: 1,
+                  ),
+                  _sheetRowItem(
+                    sheetContext,
+                    title: 'Sao lưu Sổ tay',
+                    icon: Icons.cloud_upload_outlined,
+                    action: 'backup',
+                  ),
+                  _sheetRowItem(
+                    sheetContext,
+                    title: 'Khôi phục Sổ tay',
+                    icon: Icons.cloud_download_outlined,
+                    action: 'restore',
+                  ),
+                  _sheetRowItem(
+                    sheetContext,
+                    title: 'Gia hạn bản quyền',
+                    icon: Icons.verified_user_outlined,
+                    action: 'renew',
+                  ),
+                  const SizedBox(height: 4),
+                  _sheetRowItem(
+                    sheetContext,
+                    title: 'Đăng xuất',
+                    icon: Icons.logout_rounded,
+                    action: 'sign_out',
+                    destructive: true,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (action == null || !mounted) return;
+    _handleMenuSelection(action);
+  }
+
+  Widget _quickTile(
+    BuildContext sheetContext, {
+    required String title,
+    required IconData icon,
+    required Color color,
+    required String action,
+    bool enabled = true,
+  }) {
+    return Material(
+      color: const Color(0xFFF1F5F9),
+      borderRadius: BorderRadius.circular(14),
+      child: InkWell(
+        onTap: enabled ? () => Navigator.pop(sheetContext, action) : null,
+        borderRadius: BorderRadius.circular(14),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                alignment: Alignment.center,
+                child: Icon(icon, size: 19, color: color),
+              ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: enabled
+                        ? AppColors.textPrimary
+                        : AppColors.textSecondary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _nearbyRadiusChip(
+    BuildContext sheetContext,
+    double? radius,
+    String label,
+  ) {
+    final selected = _radiusMeters == radius;
+    return ActionChip(
+      label: Text(label),
+      visualDensity: VisualDensity.compact,
+      side: BorderSide(
+        color: selected ? AppColors.primaryLight : AppColors.border,
+      ),
+      backgroundColor: selected ? AppColors.primaryLight : Colors.white,
+      labelStyle: TextStyle(
+        color: selected ? AppColors.primary : AppColors.textSecondary,
+        fontSize: 10,
+        fontWeight: FontWeight.w600,
+      ),
+      onPressed: () => Navigator.pop(sheetContext, switch (radius) {
+        200 => 'radius_200',
+        500 => 'radius_500',
+        1000 => 'radius_1000',
+        _ => 'radius_all',
+      }),
+    );
+  }
+
+  Widget _sheetRowItem(
+    BuildContext sheetContext, {
+    required String title,
+    required IconData icon,
+    required String action,
+    String? badge,
+    Color color = AppColors.textSecondary,
+    Color badgeColor = const Color(0xFFF1F5F9),
+    Color badgeTextColor = AppColors.textSecondary,
+    bool destructive = false,
+  }) {
+    final rowColor = destructive ? AppColors.primary : color;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => Navigator.pop(sheetContext, action),
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+          child: Row(
+            children: [
+              Icon(icon, size: 21, color: rowColor),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: destructive
+                        ? AppColors.primary
+                        : AppColors.textPrimary,
+                    fontSize: 14,
+                    fontWeight: destructive ? FontWeight.w700 : FontWeight.w600,
+                  ),
+                ),
+              ),
+              if (badge != null)
+                Container(
+                  constraints: const BoxConstraints(minWidth: 34),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: badgeColor,
+                    borderRadius: BorderRadius.circular(99),
+                  ),
+                  alignment: Alignment.center,
+                  child: Text(
+                    badge,
+                    style: TextStyle(
+                      color: badgeTextColor,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _setNearbyRadius(double? meters) {
     setState(() {
       _radiusMeters = meters;
@@ -1433,108 +2320,137 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   AppBar _buildAppBar() {
+    final title = switch (_selectedTabIndex) {
+      1 => 'Nhắc Gia Hạn',
+      2 => 'Ghi Chú Đi Tuyến',
+      3 => 'Tiện Ích',
+      _ => 'Thu Cước',
+    };
     return AppBar(
-      title: const Text('Thu Cước'),
-      actions: [
-        Stack(
-          alignment: Alignment.center,
-          children: [
-            IconButton(
-              tooltip: 'Đồng bộ Sổ tay với mây',
-              onPressed: _isSyncing ? null : _showCloudSyncDialog,
-              icon: Icon(
-                _isSyncing ? Icons.cloud_sync : Icons.cloud_sync_outlined,
-              ),
-            ),
-            if (_hasCloudChanges)
-              Positioned(
-                right: 10,
-                top: 10,
-                child: Container(
-                  width: 8,
-                  height: 8,
-                  decoration: const BoxDecoration(
-                    color: Colors.amber,
-                    shape: BoxShape.circle,
-                  ),
+      title: Text(title),
+      actions: switch (_selectedTabIndex) {
+        0 => [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Đối chiếu và đồng bộ dữ liệu với Google Drive',
+                onPressed: _isSyncing ? null : _showCloudSyncDialog,
+                icon: Icon(
+                  _isSyncing ? Icons.cloud_sync : Icons.cloud_sync_outlined,
                 ),
               ),
-          ],
-        ),
-        PopupMenuButton<String>(
-          tooltip: 'Thao tác khác',
-          onSelected: _handleMenuSelection,
-          itemBuilder: (context) => [
-            const PopupMenuItem(
-              value: 'quick_tag',
-              child: Text('Gắn nhanh hình thức'),
-            ),
-            const PopupMenuItem(
-              value: 'import',
-              child: Text('Nhập file Đầu kỳ'),
-            ),
-            const PopupMenuItem(value: 'export', child: Text('Xuất báo cáo')),
-            const PopupMenuDivider(),
-            PopupMenuItem(
-              value: 'nearby',
-              enabled: !_isLocating,
-              child: Text(
-                _isLocating
-                    ? 'Đang định vị...'
-                    : _nearbyMode
-                    ? 'Tắt tìm nhà quanh đây'
-                    : 'Tìm nhà quanh đây',
-              ),
-            ),
-            if (_nearbyMode) ...[
-              const PopupMenuDivider(),
-              const PopupMenuItem(
-                value: 'radius_200',
-                child: Text('Bán kính: 200 m'),
-              ),
-              const PopupMenuItem(
-                value: 'radius_500',
-                child: Text('Bán kính: 500 m'),
-              ),
-              const PopupMenuItem(
-                value: 'radius_1000',
-                child: Text('Bán kính: 1 km'),
-              ),
-              const PopupMenuItem(
-                value: 'radius_all',
-                child: Text('Tất cả nhà có GPS'),
-              ),
+              if (_hasCloudChanges)
+                Positioned(
+                  right: 10,
+                  top: 10,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Colors.amber,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
             ],
-            PopupMenuItem(
-              value: 'today',
-              child: Text(
-                _selectedStatus == 99
-                    ? 'Tắt danh sách tác động hôm nay'
-                    : 'Xem tác động hôm nay ($_todayActivityCount)',
+          ),
+          IconButton(
+            tooltip: 'Thao tác nhanh',
+            onPressed: _openQuickActions,
+            icon: const Icon(Icons.more_vert_rounded),
+          ),
+        ],
+        1 => [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: TextButton.icon(
+              onPressed: _showRenewalEditor,
+              icon: const Icon(
+                Icons.add_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+              label: const Text(
+                'Thêm',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.18),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
               ),
             ),
-            const PopupMenuDivider(),
-            const PopupMenuItem(
-              value: 'renew',
-              child: Text('Gia hạn bản quyền'),
+          ),
+        ],
+        2 => [
+          Stack(
+            alignment: Alignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Đồng bộ Google Tasks',
+                onPressed: _isTaskNotesSyncing
+                    ? null
+                    : () => _taskNotesKey.currentState?.syncNow(),
+                icon: Icon(
+                  _isTaskNotesSyncing
+                      ? Icons.sync
+                      : Icons.cloud_sync_outlined,
+                ),
+              ),
+              if (_taskNotesPendingCount > 0)
+                Positioned(
+                  right: 10,
+                  top: 10,
+                  child: Container(
+                    width: 8,
+                    height: 8,
+                    decoration: const BoxDecoration(
+                      color: Colors.amber,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: TextButton.icon(
+              onPressed: () => _taskNotesKey.currentState?.addTask(),
+              icon: const Icon(
+                Icons.add_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+              label: const Text(
+                'Thêm việc',
+                style: TextStyle(
+                  color: Colors.white,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              style: TextButton.styleFrom(
+                backgroundColor: Colors.white.withValues(alpha: 0.18),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
             ),
-            const PopupMenuItem(value: 'backup', child: Text('Sao lưu Sổ tay')),
-            const PopupMenuItem(
-              value: 'restore',
-              child: Text('Khôi phục Sổ tay'),
-            ),
-            const PopupMenuDivider(),
-            const PopupMenuItem(value: 'sign_out', child: Text('Đăng xuất')),
-          ],
-        ),
-      ],
+          ),
+        ],
+        _ => const [],
+      },
     );
   }
 
   Widget _buildSummaryCard() {
     return Container(
       margin: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-      padding: const EdgeInsets.symmetric(vertical: 14, horizontal: 8),
+      padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(16),
@@ -1581,7 +2497,7 @@ class _HomeScreenState extends State<HomeScreen> {
             value,
             textAlign: TextAlign.center,
             style: TextStyle(
-              fontSize: 15,
+              fontSize: 14,
               fontWeight: FontWeight.w800,
               color: color,
             ),
@@ -1598,7 +2514,7 @@ class _HomeScreenState extends State<HomeScreen> {
         _onlyUrgentBlock;
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
       child: Row(
         children: [
           Expanded(
@@ -1607,10 +2523,15 @@ class _HomeScreenState extends State<HomeScreen> {
               onChanged: _onSearchChanged,
               decoration: InputDecoration(
                 hintText: 'Tìm tên, mã account, SĐT, ghi chú...',
+                hintStyle: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 13,
+                ),
                 fillColor: Colors.white,
                 prefixIcon: const Icon(
                   Icons.search,
                   color: AppColors.textSecondary,
+                  size: 20,
                 ),
                 suffixIcon: _searchQuery.isNotEmpty
                     ? IconButton(
@@ -1632,24 +2553,28 @@ class _HomeScreenState extends State<HomeScreen> {
           const SizedBox(width: 8),
           InkWell(
             onTap: _showFilterBottomSheet,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
             child: Container(
-              height: 50,
-              width: 50,
+              height: 48,
+              width: 48,
               decoration: BoxDecoration(
                 color: Colors.white,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: AppColors.border),
               ),
               child: Stack(
                 clipBehavior: Clip.none,
                 alignment: Alignment.center,
                 children: [
-                  const Icon(Icons.tune_rounded, color: AppColors.textPrimary),
+                  const Icon(
+                    Icons.tune_rounded,
+                    color: AppColors.textPrimary,
+                    size: 19,
+                  ),
                   if (hasActiveFilters)
                     Positioned(
-                      right: 9,
-                      top: 9,
+                      right: 7,
+                      top: 7,
                       child: Container(
                         width: 7,
                         height: 7,
@@ -1668,217 +2593,1543 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildUtilitiesTab() {
+    final user = FirebaseAuth.instance.currentUser;
+    final displayName = user?.displayName?.trim();
+    final email = user?.email?.trim();
+    final profileLabel = displayName?.isNotEmpty == true
+        ? displayName!
+        : 'Tài khoản đang đăng nhập';
+    final profileInitial = displayName?.isNotEmpty == true
+        ? displayName![0].toUpperCase()
+        : email?.isNotEmpty == true
+        ? email![0].toUpperCase()
+        : 'T';
+    final actions =
+        <
+          ({
+            IconData icon,
+            String title,
+            String subtitle,
+            Color color,
+            VoidCallback onTap,
+          })
+        >[
+          (
+            icon: Icons.sell_outlined,
+            title: 'Gắn nhanh hình thức',
+            subtitle: 'TT / CK / HD hàng loạt',
+            color: AppColors.primary,
+            onTap: () => unawaited(_openQuickAssign()),
+          ),
+          (
+            icon: Icons.file_upload_outlined,
+            title: 'Nạp dữ liệu',
+            subtitle: 'Excel hoặc CSV',
+            color: AppColors.success,
+            onTap: () => unawaited(_pickAndImportFile()),
+          ),
+          (
+            icon: Icons.summarize_outlined,
+            title: 'Xuất báo cáo',
+            subtitle: 'Danh sách thu cước',
+            color: Colors.blue,
+            onTap: () => unawaited(_exportCsv()),
+          ),
+          (
+            icon: Icons.cloud_sync_outlined,
+            title: 'Đồng bộ Google Drive',
+            subtitle: _isSyncing ? 'Đang đồng bộ...' : 'Đối chiếu và sao lưu',
+            color: Colors.purple,
+            onTap: () => unawaited(_showCloudSyncDialog()),
+          ),
+          (
+            icon: Icons.backup_outlined,
+            title: 'Sao lưu Sổ tay',
+            subtitle: 'Lưu bản JSON',
+            color: Colors.teal,
+            onTap: () => unawaited(_exportNotebookBackup()),
+          ),
+          (
+            icon: Icons.settings_backup_restore_outlined,
+            title: 'Khôi phục Sổ tay',
+            subtitle: 'Từ file sao lưu',
+            color: Colors.orange,
+            onTap: () => unawaited(_restoreNotebookBackup()),
+          ),
+          (
+            icon: Icons.my_location_outlined,
+            title: _nearbyMode ? 'Tắt tìm quanh đây' : 'Tìm nhà quanh đây',
+            subtitle: _nearbyMode ? 'Đang bật' : 'Dựa trên vị trí GPS',
+            color: Colors.green,
+            onTap: () => unawaited(_toggleNearbyMode()),
+          ),
+          (
+            icon: Icons.verified_user_outlined,
+            title: 'Gia hạn bản quyền',
+            subtitle: 'Tài khoản ứng dụng',
+            color: Colors.indigo,
+            onTap: () => unawaited(_showRenewalDialog()),
+          ),
+        ];
+
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(14, 14, 14, 96),
+      children: [
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 50,
+                height: 50,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: AppColors.primary,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Text(
+                  profileInitial,
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      profileLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontSize: 14,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '${email?.isNotEmpty == true ? email : 'Thu Cước'}'
+                      ' • Thu Cước Việt',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        const Padding(
+          padding: EdgeInsets.only(bottom: 10),
+          child: Text(
+            'CÔNG CỤ',
+            style: TextStyle(
+              color: AppColors.textSecondary,
+              fontSize: 11,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.8,
+            ),
+          ),
+        ),
+        GridView.count(
+          crossAxisCount: 2,
+          shrinkWrap: true,
+          physics: const NeverScrollableScrollPhysics(),
+          crossAxisSpacing: 10,
+          mainAxisSpacing: 10,
+          childAspectRatio: 1.3,
+          children: [
+            for (final action in actions)
+              _buildUtilityCard(
+                icon: action.icon,
+                title: action.title,
+                subtitle: action.subtitle,
+                color: action.color,
+                onTap: action.onTap,
+              ),
+          ],
+        ),
+        const SizedBox(height: 18),
+        OutlinedButton.icon(
+          onPressed: _isSigningOut ? null : () => unawaited(_signOut()),
+          icon: const Icon(Icons.logout_rounded),
+          label: const Text('Đăng xuất'),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: AppColors.primary,
+            minimumSize: const Size(double.infinity, 48),
+            side: const BorderSide(color: AppColors.border),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUtilityCard({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    required Color color,
+    required VoidCallback onTap,
+  }) {
+    return Material(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(16),
+        child: Container(
+          padding: const EdgeInsets.all(13),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(
+                  color: color.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Icon(icon, size: 19, color: color),
+              ),
+              Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textPrimary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 3),
+              Text(
+                subtitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 10,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildFloatingBottomNavigationBar() {
+    final destinations = [
+      (
+        label: 'Thu cước',
+        icon: Icons.receipt_long_outlined,
+        activeIcon: Icons.receipt_long_rounded,
+        badge: 0,
+      ),
+      (
+        label: 'Gia hạn',
+        icon: Icons.event_repeat_outlined,
+        activeIcon: Icons.event_repeat_rounded,
+        badge: _urgentRenewalCount,
+      ),
+      (
+        label: 'Ghi chú',
+        icon: Icons.sticky_note_2_outlined,
+        activeIcon: Icons.sticky_note_2_rounded,
+        badge: 0,
+      ),
+      (
+        label: 'Tiện ích',
+        icon: Icons.grid_view_outlined,
+        activeIcon: Icons.grid_view_rounded,
+        badge: 0,
+      ),
+    ];
+
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(32),
+          border: Border.all(color: AppColors.border),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withAlpha(20),
+              blurRadius: 18,
+              offset: const Offset(0, 6),
+            ),
+          ],
+        ),
+        child: Row(
+          children: [
+            for (var index = 0; index < destinations.length; index++)
+              Expanded(
+                child: _buildNavigationDestination(
+                  index: index,
+                  label: destinations[index].label,
+                  icon: destinations[index].icon,
+                  activeIcon: destinations[index].activeIcon,
+                  badge: destinations[index].badge,
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildNavigationDestination({
+    required int index,
+    required String label,
+    required IconData icon,
+    required IconData activeIcon,
+    required int badge,
+  }) {
+    final selected = _selectedTabIndex == index;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: InkWell(
+        onTap: () => setState(() => _selectedTabIndex = index),
+        borderRadius: BorderRadius.circular(28),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+          padding: const EdgeInsets.symmetric(vertical: 3),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 13,
+                  vertical: 4,
+                ),
+                decoration: BoxDecoration(
+                  color: selected ? AppColors.primaryLight : Colors.transparent,
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Icon(
+                      selected ? activeIcon : icon,
+                      size: 20,
+                      color: selected
+                          ? AppColors.primary
+                          : AppColors.textSecondary,
+                    ),
+                    if (badge > 0)
+                      Positioned(
+                        right: -9,
+                        top: -6,
+                        child: Container(
+                          constraints: const BoxConstraints(
+                            minWidth: 15,
+                            minHeight: 15,
+                          ),
+                          padding: const EdgeInsets.symmetric(horizontal: 3),
+                          decoration: const BoxDecoration(
+                            color: AppColors.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          alignment: Alignment.center,
+                          child: Text(
+                            '$badge',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 8,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: selected ? AppColors.primary : AppColors.textSecondary,
+                  fontSize: 11,
+                  fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final body = switch (_selectedTabIndex) {
+      1 => _buildRenewalBody(),
+      2 => _buildTaskNotesTab(),
+      3 => _buildUtilitiesTab(),
+      _ => _buildBillingBody(),
+    };
+
+    return Scaffold(
+      extendBody: true,
+      appBar: _buildAppBar(),
+      body: body,
+      bottomNavigationBar: _buildFloatingBottomNavigationBar(),
+    );
+  }
+
+  Widget _buildBillingBody() {
     final soDaThuTienMat = _cashCustomerCount;
     final soTacDongHomNay = _todayActivityCount;
 
-    return Scaffold(
-      appBar: _buildAppBar(),
-      body: Column(
-        children: [
-          _buildSummaryCard(),
-          _buildSearchAndFilter(),
+    return Column(
+      children: [
+        _buildSummaryCard(),
+        _buildSearchAndFilter(),
 
-          // 4. BỘ LỌC TRẠNG THÁI THU (CÓ TAB TÁC ĐỘNG HÔM NAY)
-          SingleChildScrollView(
+        // 4. BỘ LỌC TRẠNG THÁI THU (CÓ TAB TÁC ĐỘNG HÔM NAY)
+        SizedBox(
+          height: 46,
+          child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-            child: Row(
-              children: [
-                _buildStatusFilterChip(
-                  99,
-                  'Hôm nay ($soTacDongHomNay)',
-                  highlightColor: Colors.amber.shade200,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            children: [
+              _buildStatusFilterChip(99, 'Hôm nay ($soTacDongHomNay)'),
+              _buildStatusFilterChip(-1, 'Tất cả (${_allData.length})'),
+              _buildStatusFilterChip(0, 'Chưa thu'),
+              _buildStatusFilterChip(1, 'Đã thu TM ($soDaThuTienMat)'),
+              _buildStatusFilterChip(2, 'Đã gạch nợ cước'),
+              _buildStatusFilterChip(3, 'Đã gạch chưa thu'),
+              _buildStatusFilterChip(4, 'Hẹn lại'),
+            ],
+          ),
+        ),
+
+        // 5. DANH SÁCH THẺ KHÁCH HÀNG
+        Expanded(
+          child: _filteredData.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(20),
+                    child: Text(
+                      _allData.isEmpty
+                          ? 'Chưa có dữ liệu.\nBấm biểu tượng tải lên ở góc phải để nạp thẳng file Excel (.xlsx) hoặc CSV.'
+                          : 'Không có thuê bao nào khớp bộ lọc hiện tại.\n(Đang lọc: Hình thức = "$_selectedMethod").\nBấm chọn "Tất cả" nếu muốn xem toàn bộ thuê bao.',
+                      textAlign: TextAlign.center,
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(top: 4, bottom: 96),
+                  itemCount: _filteredData.length,
+                  addAutomaticKeepAlives: false,
+                  itemBuilder: (context, index) {
+                    final customer = _filteredData[index];
+                    final distance = customer['_distanceMeters'] as double?;
+                    final account = customer['ma_tb'].toString();
+                    return CustomerCard(
+                      customer: customer,
+                      today: _todayStr,
+                      distanceLabel: distance == null
+                          ? null
+                          : _formatDistance(distance),
+                      onCopyAccount: () => _copyText('Account', account),
+                      onPhone: () => _showPhoneActions(customer),
+                      onStatus: (status) => _updateStatus(account, status),
+                      onSaveLocation: () => _saveCustomerLocation(customer),
+                      onOpenMaps: () => _openCustomerMaps(customer),
+                      onEdit: () => _editNoteAndMethod(customer),
+                    );
+                  },
                 ),
-                _buildStatusFilterChip(-1, 'Tất cả (${_allData.length})'),
-                _buildStatusFilterChip(0, 'Chưa thu'),
-                _buildStatusFilterChip(1, 'Đã thu TM ($soDaThuTienMat)'),
-                _buildStatusFilterChip(2, 'Đã gạch nợ cước'),
-                _buildStatusFilterChip(3, 'Đã gạch chưa thu'),
-                _buildStatusFilterChip(4, 'Hẹn lại'),
-              ],
+        ),
+      ],
+    );
+  }
+
+  int? _daysLeftForRenewal(Map<String, dynamic> renewal) =>
+      DbHelper.renewalDaysLeft(renewal['ngay_het_han'] as String);
+
+  int get _urgentRenewalCount => _renewals.where((renewal) {
+    final daysLeft = _daysLeftForRenewal(renewal);
+    return daysLeft != null && daysLeft <= 30;
+  }).length;
+
+  List<Map<String, dynamic>> get _visibleRenewals {
+    final query = normalizeSearchText(_renewalSearchQuery);
+    return _renewals
+        .where((renewal) {
+          final daysLeft = _daysLeftForRenewal(renewal);
+          if (daysLeft == null) return false;
+          final matchesFilter = switch (_renewalFilter) {
+            'expired' => daysLeft < 0,
+            'expiring' => daysLeft >= 0 && daysLeft <= 30,
+            'active' => daysLeft > 30,
+            _ => true,
+          };
+          if (!matchesFilter) return false;
+          if (query.isEmpty) return true;
+          final searchable = normalizeSearchText(
+            [
+              renewal['ho_ten'],
+              renewal['ma_tb'],
+              renewal['sdt'],
+              renewal['dia_chi'],
+              renewal['ghi_chu'],
+            ].map((value) => value?.toString() ?? '').join(' '),
+          );
+          return searchable.contains(query);
+        })
+        .toList(growable: false);
+  }
+
+  Widget _buildRenewalBody() {
+    final expiredCount = _renewals.where((renewal) {
+      final days = _daysLeftForRenewal(renewal);
+      return days != null && days < 0;
+    }).length;
+    final expiringCount = _renewals.where((renewal) {
+      final days = _daysLeftForRenewal(renewal);
+      return days != null && days >= 0 && days <= 30;
+    }).length;
+    final activeCount = _renewals.length - expiredCount - expiringCount;
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 14, 14, 8),
+          child: Row(
+            children: [
+              Expanded(
+                child: _renewalSummaryCard(
+                  label: 'Sắp hết hạn',
+                  count: expiringCount,
+                  icon: Icons.schedule_rounded,
+                  color: AppColors.warning,
+                  filter: 'expiring',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _renewalSummaryCard(
+                  label: 'Đã hết hạn',
+                  count: expiredCount,
+                  icon: Icons.event_busy_rounded,
+                  color: AppColors.primary,
+                  filter: 'expired',
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _renewalSummaryCard(
+                  label: 'Còn hạn',
+                  count: activeCount,
+                  icon: Icons.verified_rounded,
+                  color: AppColors.success,
+                  filter: 'active',
+                ),
+              ),
+            ],
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          child: Row(
+            children: [
+              _renewalFilterChip('all', 'Tất cả (${_renewals.length})'),
+              _renewalFilterChip('expiring', 'Sắp hết ($expiringCount)'),
+              _renewalFilterChip('expired', 'Đã hết ($expiredCount)'),
+              _renewalFilterChip('active', 'Còn hạn ($activeCount)'),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 5, 14, 8),
+          child: TextField(
+            controller: _renewalSearchController,
+            onChanged: (value) => setState(() => _renewalSearchQuery = value),
+            decoration: InputDecoration(
+              hintText: 'Tìm tên, account, số điện thoại...',
+              prefixIcon: const Icon(Icons.search_rounded),
+              suffixIcon: _renewalSearchQuery.isEmpty
+                  ? null
+                  : IconButton(
+                      tooltip: 'Xóa tìm kiếm',
+                      onPressed: () {
+                        _renewalSearchController.clear();
+                        setState(() => _renewalSearchQuery = '');
+                      },
+                      icon: const Icon(Icons.close_rounded),
+                    ),
+              isDense: true,
             ),
           ),
-          const Divider(height: 4),
-
-          // 5. DANH SÁCH THẺ KHÁCH HÀNG
-          Expanded(
-            child: _filteredData.isEmpty
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(20),
-                      child: Text(
-                        _allData.isEmpty
-                            ? 'Chưa có dữ liệu.\nBấm biểu tượng tải lên ở góc phải để nạp thẳng file Excel (.xlsx) hoặc CSV.'
-                            : 'Không có thuê bao nào khớp bộ lọc hiện tại.\n(Đang lọc: Hình thức = "$_selectedMethod").\nBấm chọn "Tất cả" nếu muốn xem toàn bộ thuê bao.',
-                        textAlign: TextAlign.center,
-                      ),
+        ),
+        Expanded(
+          child: _visibleRenewals.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _renewals.isEmpty
+                              ? Icons.event_available_outlined
+                              : Icons.search_off_rounded,
+                          size: 44,
+                          color: AppColors.textSecondary,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          _renewals.isEmpty
+                              ? 'Chưa có khách hàng gia hạn.'
+                              : 'Không tìm thấy khách hàng phù hợp.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                          ),
+                        ),
+                        if (_renewals.isEmpty) ...[
+                          const SizedBox(height: 12),
+                          FilledButton.icon(
+                            onPressed: _showRenewalEditor,
+                            icon: const Icon(Icons.add_rounded),
+                            label: const Text('Thêm khách gia hạn'),
+                          ),
+                        ],
+                      ],
                     ),
-                  )
-                : ListView.builder(
-                    itemCount: _filteredData.length,
-                    addAutomaticKeepAlives: false,
-                    itemBuilder: (context, index) {
-                      final customer = _filteredData[index];
-                      final distance = customer['_distanceMeters'] as double?;
-                      final account = customer['ma_tb'].toString();
-                      return CustomerCard(
-                        customer: customer,
-                        today: _todayStr,
-                        distanceLabel: distance == null
-                            ? null
-                            : _formatDistance(distance),
-                        onCopyAccount: () => _copyText('Account', account),
-                        onPhone: () => _showPhoneActions(customer),
-                        onStatus: (status) => _updateStatus(account, status),
-                        onSaveLocation: () => _saveCustomerLocation(customer),
-                        onOpenMaps: () => _openCustomerMaps(customer),
-                        onEdit: () => _editNoteAndMethod(customer),
-                      );
-                    },
                   ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.only(top: 4, bottom: 96),
+                  itemCount: _visibleRenewals.length,
+                  itemBuilder: (context, index) =>
+                      _buildRenewalCard(_visibleRenewals[index]),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _renewalSummaryCard({
+    required String label,
+    required int count,
+    required IconData icon,
+    required Color color,
+    required String filter,
+  }) {
+    final selected = _renewalFilter == filter;
+    return Material(
+      color: selected ? color.withValues(alpha: 0.1) : Colors.white,
+      borderRadius: BorderRadius.circular(15),
+      child: InkWell(
+        onTap: () => setState(() => _renewalFilter = filter),
+        borderRadius: BorderRadius.circular(15),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 11),
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(15),
+            border: Border.all(
+              color: selected
+                  ? color.withValues(alpha: 0.45)
+                  : AppColors.border,
+            ),
           ),
-        ],
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Icon(icon, size: 18, color: color),
+              const SizedBox(height: 7),
+              Text(
+                '$count',
+                style: TextStyle(
+                  color: color,
+                  fontSize: 20,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.textSecondary,
+                  fontSize: 10,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
 
-  Widget _buildStatusFilterChip(
-    int statusVal,
-    String label, {
-    Color? highlightColor,
-  }) {
+  Widget _renewalFilterChip(String value, String label) {
+    final selected = _renewalFilter == value;
     return Padding(
-      padding: const EdgeInsets.only(right: 6),
+      padding: const EdgeInsets.only(right: 7),
       child: ChoiceChip(
-        label: Text(label, style: const TextStyle(fontSize: 12)),
-        selectedColor: highlightColor,
-        selected: _selectedStatus == statusVal,
-        onSelected: (_) => _applyFilters(() {
-          if (_nearbyMode && statusVal != 0) {
-            _nearbyMode = false;
-            _myPos = null;
-          }
-          _selectedStatus = statusVal;
-        }),
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => setState(() => _renewalFilter = value),
+        selectedColor: AppColors.primaryLight,
+        labelStyle: TextStyle(
+          color: selected ? AppColors.primary : AppColors.textSecondary,
+          fontSize: 11,
+          fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+        ),
+        side: BorderSide(
+          color: selected ? AppColors.primaryLight : AppColors.border,
+        ),
+        visualDensity: VisualDensity.compact,
+      ),
+    );
+  }
+
+  Widget _buildRenewalCard(Map<String, dynamic> renewal) {
+    final daysLeft = _daysLeftForRenewal(renewal)!;
+    final color = daysLeft < 0
+        ? AppColors.primary
+        : daysLeft <= 30
+        ? AppColors.warning
+        : AppColors.success;
+    final statusBackground = daysLeft < 0
+        ? AppColors.primaryLight
+        : daysLeft <= 30
+        ? AppColors.warningSoft
+        : AppColors.successSoft;
+    final status = daysLeft < 0
+        ? 'Quá hạn ${-daysLeft} ngày'
+        : daysLeft == 0
+        ? 'Hết hạn hôm nay'
+        : 'Còn $daysLeft ngày';
+    final renewalDate = DateFormat(
+      'dd/MM/yyyy',
+    ).format(DateTime.parse(renewal['ngay_gia_han'] as String));
+    final expiryDate = DateFormat(
+      'dd/MM/yyyy',
+    ).format(DateTime.parse(renewal['ngay_het_han'] as String));
+    final phone = (renewal['sdt'] ?? '').toString().trim();
+    final address = (renewal['dia_chi'] ?? '').toString().trim();
+    final note = (renewal['ghi_chu'] ?? '').toString().trim();
+
+    return Card(
+      color: Colors.white,
+      margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 5),
+      elevation: 0,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: const BorderSide(color: AppColors.border),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        (renewal['ho_ten'] ?? '').toString(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: AppColors.textPrimary,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      InkWell(
+                        onTap: () =>
+                            _copyText('Account', renewal['ma_tb'].toString()),
+                        child: Text(
+                          'Account: ${renewal['ma_tb']}',
+                          style: const TextStyle(
+                            color: AppColors.primary,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusBackground,
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Text(
+                    status,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceMuted,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Ngày gia hạn',
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                          ),
+                        ),
+                        Text(
+                          '$renewalDate · ${renewal['so_thang']} tháng',
+                          style: const TextStyle(
+                            color: AppColors.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text(
+                          'Ngày hết hạn',
+                          style: TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                          ),
+                        ),
+                        Text(
+                          expiryDate,
+                          style: TextStyle(
+                            color: daysLeft <= 30
+                                ? color
+                                : AppColors.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (phone.isNotEmpty || address.isNotEmpty || note.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              if (phone.isNotEmpty)
+                Row(
+                  children: [
+                    const Icon(
+                      Icons.phone_outlined,
+                      size: 14,
+                      color: AppColors.textSecondary,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(
+                      phone,
+                      style: const TextStyle(
+                        color: AppColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                  ],
+                ),
+              if (address.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(
+                        Icons.location_on_outlined,
+                        size: 14,
+                        color: AppColors.textSecondary,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          address,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.textSecondary,
+                            fontSize: 11,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (note.isNotEmpty)
+                Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.only(top: 6),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.warningSoft,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.sticky_note_2_outlined,
+                        size: 14,
+                        color: AppColors.warningText,
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          note,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.warningText,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+            const Divider(height: 18),
+            Row(
+              children: [
+                Expanded(
+                  child: TextButton.icon(
+                    onPressed: () => _continueRenewal(renewal),
+                    icon: const Icon(Icons.autorenew_rounded, size: 17),
+                    label: const Text('Gia hạn tiếp'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: AppColors.primary,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                    ),
+                  ),
+                ),
+                if (phone.isNotEmpty)
+                  IconButton(
+                    tooltip: 'Gọi hoặc sao chép số',
+                    onPressed: () => _showRenewalPhoneActions(renewal),
+                    icon: const Icon(Icons.call_outlined),
+                    color: AppColors.success,
+                    visualDensity: VisualDensity.compact,
+                  ),
+                IconButton(
+                  tooltip: 'Sửa thông tin',
+                  onPressed: () => _showRenewalEditor(renewal: renewal),
+                  icon: const Icon(Icons.edit_outlined),
+                  color: AppColors.textSecondary,
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  tooltip: 'Xóa khách',
+                  onPressed: () => _confirmDeleteRenewal(renewal),
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  color: AppColors.primary,
+                  visualDensity: VisualDensity.compact,
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildStatusFilterChip(int statusVal, String label) {
+    final selected = _selectedStatus == statusVal;
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Material(
+        color: selected ? AppColors.primary : Colors.white,
+        shape: StadiumBorder(
+          side: BorderSide(
+            color: selected ? AppColors.primary : AppColors.border,
+          ),
+        ),
+        child: InkWell(
+          customBorder: const StadiumBorder(),
+          onTap: () => _applyFilters(() {
+            if (_nearbyMode && statusVal != 0) {
+              _nearbyMode = false;
+              _myPos = null;
+            }
+            _selectedStatus = statusVal;
+          }),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? Colors.white : AppColors.textSecondary,
+                fontSize: 12.5,
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
 }
 
-enum _CloudSyncAction { upload, download }
+class _CloudRestoreRequest {
+  const _CloudRestoreRequest({required this.backupId, required this.merge});
 
-class _CloudSyncRequest {
-  const _CloudSyncRequest({required this.action, required this.merge});
-
-  final _CloudSyncAction action;
+  final String backupId;
   final bool merge;
 }
 
-class _CloudSyncDialog extends StatefulWidget {
-  const _CloudSyncDialog({required this.snapshot});
+enum _CloudSyncChoice { cancel, merge, useDeviceCycle, useDriveCycle }
 
-  final CloudSyncSnapshot snapshot;
+class _RenewalEditorSheet extends StatefulWidget {
+  const _RenewalEditorSheet({
+    required this.initialRenewal,
+    required this.initialDate,
+    required this.onSave,
+  });
+
+  final Map<String, dynamic>? initialRenewal;
+  final DateTime? initialDate;
+  final Future<void> Function(Map<String, dynamic> values) onSave;
 
   @override
-  State<_CloudSyncDialog> createState() => _CloudSyncDialogState();
+  State<_RenewalEditorSheet> createState() => _RenewalEditorSheetState();
 }
 
-class _CloudSyncDialogState extends State<_CloudSyncDialog> {
-  bool _merge = true;
+class _RenewalEditorSheetState extends State<_RenewalEditorSheet> {
+  final _formKey = GlobalKey<FormState>();
+  late final TextEditingController _accountController;
+  late final TextEditingController _nameController;
+  late final TextEditingController _phoneController;
+  late final TextEditingController _addressController;
+  late final TextEditingController _noteController;
+  late final TextEditingController _monthsController;
+  late DateTime _renewalDate;
+  bool _isSaving = false;
 
-  String _formatDateTime(DateTime? value) {
-    if (value == null) return 'Chưa ghi nhận';
-    return DateFormat('dd/MM/yyyy HH:mm').format(value);
+  Map<String, dynamic>? get _renewal => widget.initialRenewal;
+
+  int? get _months => int.tryParse(_monthsController.text.trim());
+
+  DateTime? get _expiryPreview {
+    final months = _months;
+    if (months == null || months <= 0) return null;
+    return DbHelper.addRenewalMonths(_renewalDate, months);
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final renewal = _renewal;
+    final now = DateTime.now();
+    final storedDate = renewal?['ngay_gia_han'] as String?;
+    final initialDate =
+        widget.initialDate ??
+        (storedDate == null ? now : DateTime.parse(storedDate));
+    _renewalDate = DateTime(
+      initialDate.year,
+      initialDate.month,
+      initialDate.day,
+    );
+    _accountController = TextEditingController(
+      text: (renewal?['ma_tb'] ?? '').toString(),
+    );
+    _nameController = TextEditingController(
+      text: (renewal?['ho_ten'] ?? '').toString(),
+    );
+    _phoneController = TextEditingController(
+      text: (renewal?['sdt'] ?? '').toString(),
+    );
+    _addressController = TextEditingController(
+      text: (renewal?['dia_chi'] ?? '').toString(),
+    );
+    _noteController = TextEditingController(
+      text: (renewal?['ghi_chu'] ?? '').toString(),
+    );
+    _monthsController = TextEditingController(
+      text: (renewal?['so_thang'] ?? 6).toString(),
+    );
+  }
+
+  @override
+  void dispose() {
+    _accountController.dispose();
+    _nameController.dispose();
+    _phoneController.dispose();
+    _addressController.dispose();
+    _noteController.dispose();
+    _monthsController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _selectRenewalDate() async {
+    final selected = await showDatePicker(
+      context: context,
+      initialDate: _renewalDate,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+      helpText: 'Chọn ngày gia hạn',
+      cancelText: 'Hủy',
+      confirmText: 'Chọn ngày',
+    );
+    if (selected == null || !mounted) return;
+    setState(() {
+      _renewalDate = DateTime(selected.year, selected.month, selected.day);
+    });
+  }
+
+  Future<void> _save() async {
+    if (_isSaving || !(_formKey.currentState?.validate() ?? false)) return;
+    final months = _months;
+    if (months == null || months <= 0) return;
+    setState(() => _isSaving = true);
+    try {
+      await widget.onSave({
+        'id': _renewal?['id']?.toString(),
+        'ma_tb': _accountController.text.trim(),
+        'ho_ten': _nameController.text.trim(),
+        'sdt': _phoneController.text.trim(),
+        'dia_chi': _addressController.text.trim(),
+        'ghi_chu': _noteController.text.trim(),
+        'ngay_gia_han': _renewalDate,
+        'so_thang': months,
+      });
+      if (mounted) Navigator.of(context).pop(true);
+    } on StateError catch (error) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Không thể lưu gia hạn: $error')));
+    } on Exception catch (error) {
+      if (!mounted) return;
+      setState(() => _isSaving = false);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Không thể lưu gia hạn: $error')));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final snapshot = widget.snapshot;
+    final expiry = _expiryPreview;
+    final daysLeft = expiry == null
+        ? null
+        : DbHelper.renewalDaysLeft(
+            '${expiry.year.toString().padLeft(4, '0')}-'
+            '${expiry.month.toString().padLeft(2, '0')}-'
+            '${expiry.day.toString().padLeft(2, '0')}',
+          );
+    final previewColor = daysLeft == null
+        ? AppColors.textSecondary
+        : daysLeft < 0
+        ? AppColors.primary
+        : daysLeft <= 30
+        ? AppColors.warning
+        : AppColors.success;
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: Padding(
+        padding: EdgeInsets.only(
+          bottom: MediaQuery.of(context).viewInsets.bottom,
+        ),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+          child: Form(
+            key: _formKey,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Center(
+                  child: Container(
+                    width: 38,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: AppColors.border,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  _renewal == null ? 'Thêm khách gia hạn' : 'Sửa gia hạn',
+                  style: const TextStyle(
+                    color: AppColors.textPrimary,
+                    fontSize: 20,
+                    fontWeight: FontWeight.w800,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                TextFormField(
+                  controller: _nameController,
+                  textCapitalization: TextCapitalization.words,
+                  decoration: const InputDecoration(
+                    labelText: 'Tên khách hàng *',
+                    prefixIcon: Icon(Icons.person_outline_rounded),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Nhập tên khách hàng'
+                      : null,
+                ),
+                const SizedBox(height: 11),
+                TextFormField(
+                  controller: _accountController,
+                  decoration: const InputDecoration(
+                    labelText: 'Mã Account *',
+                    prefixIcon: Icon(Icons.badge_outlined),
+                  ),
+                  validator: (value) => value == null || value.trim().isEmpty
+                      ? 'Nhập mã Account'
+                      : null,
+                ),
+                const SizedBox(height: 11),
+                TextFormField(
+                  controller: _phoneController,
+                  keyboardType: TextInputType.phone,
+                  decoration: const InputDecoration(
+                    labelText: 'Số điện thoại (tùy chọn)',
+                    prefixIcon: Icon(Icons.phone_outlined),
+                  ),
+                ),
+                const SizedBox(height: 11),
+                TextFormField(
+                  controller: _addressController,
+                  textCapitalization: TextCapitalization.sentences,
+                  decoration: const InputDecoration(
+                    labelText: 'Địa chỉ (tùy chọn)',
+                    prefixIcon: Icon(Icons.location_on_outlined),
+                  ),
+                ),
+                const SizedBox(height: 11),
+                InkWell(
+                  onTap: _selectRenewalDate,
+                  borderRadius: BorderRadius.circular(14),
+                  child: InputDecorator(
+                    decoration: const InputDecoration(
+                      labelText: 'Ngày gia hạn',
+                      prefixIcon: Icon(Icons.calendar_month_outlined),
+                    ),
+                    child: Text(
+                      DateFormat('dd/MM/yyyy').format(_renewalDate),
+                      style: const TextStyle(
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                const Text(
+                  'Thời hạn gia hạn',
+                  style: TextStyle(
+                    color: AppColors.textPrimary,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 7),
+                Wrap(
+                  spacing: 7,
+                  children: [3, 6, 12].map((months) {
+                    final selected = _months == months;
+                    return ChoiceChip(
+                      label: Text('$months tháng'),
+                      selected: selected,
+                      selectedColor: AppColors.primaryLight,
+                      labelStyle: TextStyle(
+                        color: selected
+                            ? AppColors.primary
+                            : AppColors.textSecondary,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      side: BorderSide(
+                        color: selected
+                            ? AppColors.primaryLight
+                            : AppColors.border,
+                      ),
+                      onSelected: (_) {
+                        setState(() => _monthsController.text = '$months');
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 8),
+                TextFormField(
+                  controller: _monthsController,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  maxLength: 4,
+                  decoration: const InputDecoration(
+                    labelText: 'Số tháng khác',
+                    suffixText: 'tháng',
+                    counterText: '',
+                  ),
+                  onChanged: (_) => setState(() {}),
+                  validator: (value) {
+                    final months = int.tryParse(value?.trim() ?? '');
+                    if (months == null || months <= 0) {
+                      return 'Nhập số tháng lớn hơn 0';
+                    }
+                    return null;
+                  },
+                ),
+                const SizedBox(height: 9),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(13),
+                  decoration: BoxDecoration(
+                    color: previewColor.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: previewColor.withValues(alpha: 0.22),
+                    ),
+                  ),
+                  child: expiry == null
+                      ? const Text('Nhập số tháng để xem ngày hết hạn.')
+                      : Row(
+                          children: [
+                            const Icon(
+                              Icons.event_available_rounded,
+                              color: AppColors.textSecondary,
+                              size: 19,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Hết hạn ${DateFormat('dd/MM/yyyy').format(expiry)}',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            Text(
+                              daysLeft == null
+                                  ? ''
+                                  : daysLeft < 0
+                                  ? 'Quá hạn ${-daysLeft} ngày'
+                                  : 'Còn $daysLeft ngày',
+                              style: TextStyle(
+                                color: previewColor,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                ),
+                const SizedBox(height: 12),
+                TextFormField(
+                  controller: _noteController,
+                  textCapitalization: TextCapitalization.sentences,
+                  maxLines: 2,
+                  decoration: const InputDecoration(
+                    labelText: 'Ghi chú (tùy chọn)',
+                    prefixIcon: Icon(Icons.notes_rounded),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: _isSaving ? null : _save,
+                    icon: _isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Icon(Icons.save_outlined),
+                    label: Text(_isSaving ? 'Đang lưu...' : 'Lưu gia hạn'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ImportConfirmation {
+  const _ImportConfirmation({required this.amountsInThousands});
+
+  final bool amountsInThousands;
+}
+
+class _CloudSyncDialog extends StatelessWidget {
+  const _CloudSyncDialog({required this.preview});
+
+  final MergePreview preview;
+
+  @override
+  Widget build(BuildContext context) {
+    final localCycle = preview.localSnapshot?['billing_cycle']?.toString();
+    final driveCycle = preview.cloudSnapshot?['billing_cycle']?.toString();
     return AlertDialog(
-      title: const Text('So sánh dữ liệu đồng bộ'),
+      title: Text(
+        preview.hasBillingCycleMismatch
+            ? 'Khác kỳ cước - không thể gộp'
+            : 'Đối chiếu trước khi đồng bộ',
+      ),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (preview.hasBillingCycleMismatch) ...[
+              Text(
+                'Kỳ trên máy: ${localCycle ?? 'không xác định'}\n'
+                'Kỳ trên Drive: ${driveCycle ?? 'không xác định'}\n\n'
+                'Để tránh trộn dữ liệu khác tháng, hãy chọn một kỳ làm dữ liệu '
+                'chuẩn. Lựa chọn sẽ thay thế dữ liệu trên cả máy và Drive.',
+              ),
+              const SizedBox(height: 12),
+            ],
+            if (preview.clockWarning != null) ...[
+              Text(
+                preview.clockWarning!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+              const SizedBox(height: 12),
+            ],
             Text(
-              'Máy: ${snapshot.localCustomerCount} khách\n'
-              'Cập nhật: ${_formatDateTime(snapshot.localUpdatedAt)}',
+              'Máy: ${preview.localCustomerCount} thuê bao, '
+              '${preview.localRenewalCount} bản ghi gia hạn\n'
+              'Google Drive: ${preview.cloudCustomerCount} thuê bao, '
+              '${preview.cloudRenewalCount} bản ghi gia hạn',
             ),
             const SizedBox(height: 12),
             Text(
-              'Mây: ${snapshot.cloudCustomerCount} khách\n'
-              'Cập nhật: ${_formatDateTime(snapshot.cloudUpdatedAt)}',
+              '+ Thêm mới từ máy/Drive: ${preview.addedCount}\n'
+              '~ Thay đổi hình thức: ${preview.changedList.length}\n'
+              '✓ Giữ khách thu dở dang: ${preview.preservedPendingCount}',
             ),
-            if (snapshot.hasPendingChanges) ...[
-              const SizedBox(height: 8),
+            if (preview.changedList.isNotEmpty) ...[
+              const Divider(height: 24),
               const Text(
-                'Máy có thay đổi chưa đẩy lên mây.',
-                style: TextStyle(
-                  color: Colors.red,
-                  fontWeight: FontWeight.w600,
-                ),
+                'Các hình thức thay đổi:',
+                style: TextStyle(fontWeight: FontWeight.bold),
               ),
+              const SizedBox(height: 6),
+              for (final change in preview.changedList.take(8))
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    '${change['ma_tb']}: '
+                    '${(change['old_hinh_thuc'] as String).isEmpty ? '(trống)' : change['old_hinh_thuc']}'
+                    ' → '
+                    '${(change['new_hinh_thuc'] as String).isEmpty ? '(trống)' : change['new_hinh_thuc']}',
+                  ),
+                ),
+              if (preview.changedList.length > 8)
+                Text('...và ${preview.changedList.length - 8} thay đổi khác'),
             ],
-            const Divider(height: 24),
+            const SizedBox(height: 12),
             const Text(
-              'Khi tải về:',
-              style: TextStyle(fontWeight: FontWeight.bold),
+              'Xác nhận sẽ lưu một bản JSON thống nhất lên Google Drive và cập nhật '
+              'dữ liệu trên máy.',
             ),
-            Wrap(
-              spacing: 8,
-              children: [
-                ChoiceChip(
-                  label: const Text('Gộp (Merge)'),
-                  selected: _merge,
-                  onSelected: (_) => setState(() => _merge = true),
-                ),
-                ChoiceChip(
-                  label: const Text('Thay thế Sổ tay'),
-                  selected: !_merge,
-                  onSelected: (_) => setState(() => _merge = false),
-                ),
-              ],
-            ),
-            Text(
-              _merge
-                  ? 'Chỉ thêm/cập nhật mã có trên mây; giữ nguyên khách khác.'
-                  : 'Xóa các mục Sổ tay không có trên mây trước khi tải.',
-            ),
-            if (snapshot.localCustomerCount == 0)
-              const Text(
-                'Không thể đẩy lên mây vì máy chưa có khách hàng.',
-                style: TextStyle(color: Colors.red),
-              ),
           ],
         ),
       ),
       actions: [
         TextButton(
-          onPressed: () => Navigator.pop(context),
+          onPressed: () => Navigator.pop(context, _CloudSyncChoice.cancel),
           child: const Text('Hủy'),
-        ),
-        OutlinedButton(
-          onPressed: snapshot.localCustomerCount == 0
-              ? null
-              : () => Navigator.pop(
-                  context,
-                  _CloudSyncRequest(
-                    action: _CloudSyncAction.upload,
-                    merge: true,
-                  ),
-                ),
-          child: const Text('Đẩy lên mây'),
         ),
         FilledButton(
           onPressed: () => Navigator.pop(
             context,
-            _CloudSyncRequest(action: _CloudSyncAction.download, merge: _merge),
+            preview.hasBillingCycleMismatch
+                ? _CloudSyncChoice.useDeviceCycle
+                : _CloudSyncChoice.merge,
           ),
-          child: const Text('Tải về'),
+          child: Text(
+            preview.hasBillingCycleMismatch
+                ? 'Dùng kỳ trên máy'
+                : 'Xác nhận đồng bộ',
+          ),
         ),
+        if (preview.hasBillingCycleMismatch)
+          FilledButton.tonal(
+            onPressed: () =>
+                Navigator.pop(context, _CloudSyncChoice.useDriveCycle),
+            child: const Text('Dùng kỳ trên Drive'),
+          ),
       ],
     );
   }

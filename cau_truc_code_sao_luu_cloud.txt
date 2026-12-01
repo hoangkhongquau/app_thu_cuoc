@@ -1,0 +1,499 @@
+TONG HOP LUU TRU DU LIEU VA SAO LUU - APP THU CUOC
+Cap nhat: 2026-11-30
+
+Muc dich
+-------
+Tai lieu nay tong hop cach luu du lieu khach hang tren may, format JSON v3,
+Smart Merge, sao luu Google Drive va phan tach Firebase ban quyen. Noi dung
+duoc doi chieu voi code hien tai; khong chua du lieu khach hang, token hay mat
+khau.
+
+Nguon code chinh:
+  lib/services/db_helper.dart
+  lib/services/cloud_sync_service.dart
+  lib/services/auth_license_service.dart
+  lib/main.dart
+  lib/screens/home_screen.dart
+  firestore.rules
+  firestore.migration.rules
+  firestore.indexes.json
+
+
+1. SO DO LUU TRU
+----------------
+
+SQLite tren thiet bi
+  - File database: thu_cuoc_lang_co.db
+  - Thu muc: duong dan getDatabasesPath() cua sqflite tren he dieu hanh do.
+    Code noi file bang:
+      p.join(await getDatabasesPath(), 'thu_cuoc_lang_co.db')
+  - Day la local database cua app, khong phai Firestore cache.
+  - Duong dan vat ly cu the thay doi theo Android/iOS/desktop. Muon biet chinh
+    xac tren may dang chay, ghi log gia tri getDatabasesPath() (khong tu doan
+    duong dan theo may phat trien).
+  - Database dang version 8, schema migration duoc xu ly trong DbHelper.
+
+  Bang so_tay_khach_hang:
+    user_id, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc, khu_vuc,
+    hinh_thuc, ghi_chu, latitude, longitude, co_thay_doi, updated_at
+    Khoa chinh: (user_id, ma_tb)
+
+  Bang khach_hang:
+    user_id, ma_tb, ho_ten, dia_chi, sdt, dich_vu, to_thu_goc, khu_vuc,
+    hinh_thuc, ghi_chu, dau_ky, ton_cuoc, du_kien_chan, trang_thai_tb,
+    trang_thai, ngay_cap_nhat, gio_cap_nhat, con_ton_cuoc, co_thay_doi,
+    updated_at, billing_cycle
+    Khoa chinh: (user_id, ma_tb)
+
+  Bang local_snapshot_backup:
+    user_id (primary key), contents (JSON string), updated_at
+    Chi luu mot ban du phong SQLite gan nhat cho moi user tren may.
+
+Firebase SharedPreferences tren may
+  - Luu cache ban quyen ngoai tuyen: expire_at va last_online_at theo UID.
+  - Luu install/device ID neu he dieu hanh khong cung cap device ID.
+  - Luu co danh dau tai khoan da chuyen du lieu Firestore cu sang Drive.
+  - Day khong phai noi luu danh sach khach hang.
+
+Google Drive cua nhan vien
+  - Dung Google Drive API scope:
+      https://www.googleapis.com/auth/drive.appdata
+  - File nam trong appDataFolder rieng cua tai khoan Google da chon.
+  - Day la noi luu JSON backup dong bo qua mang.
+
+Firebase
+  - Firebase Auth quan ly tai khoan dang nhap.
+  - Firestore chi giu users/{uid} cho ban quyen.
+  - Khong ghi snapshot khach hang moi len Firestore.
+
+
+2. PHAN VUNG DU LIEU SQLITE THEO TAI KHOAN
+------------------------------------------
+
+DbHelper.currentUserId phai duoc gan sau khi Firebase Auth dang nhap. Moi truy
+van/ghi khach hang deu loc theo user_id. Vi vay mot file SQLite co the giu
+nhieu bo du lieu tai khoan ma khong tron ban ghi giua cac UID.
+
+Khi tai khoan chua du lieu cu chua gan chu tai khoan, DbHelper.claimLegacyData
+chuyen cac dong co user_id = '__legacy__' sang UID dang dang nhap bang
+transaction. Dong cu duoc xoa sau khi chen; neu da co ban ghi trung khoa cua
+UID thi ban ghi cua UID duoc giu.
+
+Khi dang xuat, DbHelper.clearCurrentUserId xoa context UID trong bo nho. Tuyet
+doi khong go bo dieu kien user_id khoi truy van SQL.
+
+Du lieu khach hang duoc luu trong 2 bang vi muc dich khac nhau:
+  - khach_hang la du lieu ky cuoc hien tai, gom so du, trang thai thu va ngay gio.
+  - so_tay_khach_hang giu thong tin so tay, thong tin lien he, hinh thuc,
+    ghi chu va toa do.
+  - Khi xuat snapshot, DbHelper hop hai bang theo ma_tb. Thong tin khong rong
+    tu so tay bo sung cho ban ghi khach_hang.
+
+
+3. CODE KHOI TAO SQLITE (TRICH Y)
+---------------------------------
+
+  static Future<Database> get db async {
+    if (_db != null) return _db!;
+    final dbPath = await getDatabasesPath();
+    _db = await openDatabase(
+      p.join(dbPath, 'thu_cuoc_lang_co.db'),
+      version: 8,
+      onCreate: ...,
+      onUpgrade: ...,
+    );
+    return _db!;
+  }
+
+Bang khach_hang va so_tay_khach_hang co khoa kep (user_id, ma_tb). Cac import,
+cap nhat trang thai, sua hinh thuc va applySnapshot phai tiep tuc giu khoa kep
+va dieu kien user_id.
+
+Index loc tren khach_hang:
+idx_kh_filter(user_id, con_ton_cuoc, trang_thai)
+idx_kh_khuvuc(user_id, khu_vuc)
+
+
+4. SNAPSHOT JSON V3
+-------------------
+
+Format tong quat:
+
+  {
+    "format": "app_thu_cuoc_notebook_backup",
+    "version": 3,
+    "owner_uid": "<firebase_uid>",
+    "billing_cycle": "YYYY-MM",
+    "exported_at": "<ISO-8601>",
+    "so_tay": [ ... ],
+    "ky_cuoc": [ ... ]
+  }
+
+so_tay:
+  - Chi chua thong tin tinh: ma_tb, ho_ten, dia_chi, sdt, dich_vu,
+    to_thu_goc, khu_vuc, hinh_thuc, ghi_chu, GPS va updated_at rieng.
+  - Khong chua so du, tinh trang thu hay cac truong bien dong theo thang.
+  - GPS trong JSON su dung ten lat/lng; SQLite dung latitude/longitude.
+
+ky_cuoc:
+  - Chua du lieu dong cho moi ma_tb, ke ca trang_thai = 0, de dong bo duoc
+    ca viec xoa trang thai thu.
+  - Cac truong gom billing_cycle, dau_ky, ton_cuoc, con_ton_cuoc,
+    trang_thai, du_kien_chan, trang_thai_tb, ngay_cap_nhat, gio_cap_nhat va
+    updated_at rieng voi so_tay.
+
+owner_uid la Firebase UID so huu snapshot. File v3 cu khong co truong nay van
+duoc doc de tuong thich; file moi tren Drive duoc gan UID hien dang dang nhap.
+billing_cycle co dang YYYY-MM va duoc gan theo thang hien tai cua thiet bi khi
+nap dau ky; file nap ton cuoc hang ngay khong doi ky.
+
+Code encode/parse (rut gon tu DbHelper):
+
+  static String encodeNotebookBackup(
+    Iterable<Map<String, dynamic>> soTay, {
+    Iterable<Map<String, dynamic>> kyCuoc = const [],
+    bool pretty = false,
+  }) {
+    final snapshot = _normalizeSnapshot({
+      'format': 'app_thu_cuoc_notebook_backup',
+      'version': 3,
+      'exported_at': DateTime.now().toIso8601String(),
+      'so_tay': soTay.toList(),
+      'ky_cuoc': kyCuoc.toList(),
+    });
+    if (pretty) return const JsonEncoder.withIndent('  ').convert(snapshot);
+    return jsonEncode(snapshot);
+  }
+
+  static Map<String, dynamic> parseNotebookBackup(String contents) {
+    final decoded = jsonDecode(contents);
+    if (decoded is! Map<String, dynamic>) {
+      throw const FormatException(
+        'Định dạng file sao lưu không được hỗ trợ.',
+      );
+    }
+    return _normalizeSnapshot(decoded);
+  }
+
+_normalizeSnapshot van ho tro file version 1 va 2, chuyen truong customers
+sang schema v3. No kiem tra ma_tb, ban ghi trung, trang thai va toa do GPS.
+Backup JSON file chia se va backup Drive cung su dung format nay.
+
+
+5. DOC SNAPSHOT VA SMART MERGE
+------------------------------
+
+DbHelper.readLocalSnapshot doc hai bang trong transaction va chi doc dong cua
+UID hien tai. Ket qua gom:
+  - so_tay: hop cac truong tinh theo ma_tb; updated_at lay tu so_tay.
+  - ky_cuoc: tat ca dong khach_hang, co updated_at va billing_cycle doc lap.
+
+DbHelper.mergeSnapshots(local, remote):
+  - Ghep so_tay theo ma_tb va so sanh updated_at cua rieng thong tin tinh.
+  - Ghep ky_cuoc theo ma_tb va so sanh updated_at rieng cua ky cước.
+  - Neu hai snapshot co billing_cycle khac nhau, khong ghep chéo; UI cho nguoi
+    dung chon nguyen snapshot tren may hoac tren Drive lam du lieu thay the.
+  - MergePreview hien so luong, thay doi hinh thuc, trang thai thu va canh bao
+    lech gio thiet bi neu Date header Drive lech hon 5 phut.
+
+DbHelper.applySnapshot(snapshot, replace: true):
+  - Chuan hoa snapshot truoc.
+  - Trong transaction, xoa chi cac dong cua UID hien tai trong hai bang.
+  - Chen so_tay tinh va khach_hang/ky_cuoc dong voi cac moc updated_at rieng.
+  - Dat co_thay_doi = 0 cho cac dong vua ap dung.
+  - Replace khong xoa du lieu cua UID khac.
+
+
+6. DU PHONG CUC BO VA FILE JSON DO NGUOI DUNG XUAT
+---------------------------------------------------
+
+Du phong cuc bo truoc khi thay toan bo:
+  - DbHelper.saveLocalSnapshotBackup doc snapshot hien tai, encode thanh JSON
+    v3 va replace dong local_snapshot_backup cua UID hien tai.
+  - DbHelper.restoreLocalSnapshotBackup doc JSON do va applySnapshot replace.
+  - Day la mot ban du phong tren cung thiet bi; khong thay the backup Drive.
+
+Xuat JSON thu cong:
+  - HomeScreen doc SQLite bang DbHelper.readLocalSnapshot.
+  - Encode pretty JSON v3.
+  - Tao file tam trong getTemporaryDirectory(), sau do mo Share sheet.
+  - File tam khong phai noi luu lau dai; nguoi dung can chon noi luu/gui trong
+    ung dung chia se.
+
+Nhap JSON:
+  - Nguoi dung chon file.
+  - App parse va validate format.
+  - Cho chon thay toan bo hoac merge vao du lieu local.
+  - Thay toan bo se luu du phong cuc bo truoc.
+
+
+6A. CAU TRUC FILE NAP DAU KY VA TON CUOC
+-----------------------------------------
+
+File dau vao:
+  - Excel .xlsx hoac CSV.
+  - Excel co the co nhieu sheet.
+  - Moi sheet duoc tim dong header trong 10 dong dau. Dong header can co cot
+    nhan dien la "So thue bao" hoac "Ma account" (khong phan biet dau/hoa thuong).
+  - Cac cot con lai duoc tim theo ten header, khong bat buoc co du tat ca cot.
+
+Cac cot ma importRowsList dang nhan dien:
+
+  Y nghia                 Header duoc nhan dien
+  ----------------------  -----------------------------------------------
+  Ma thue bao (bat buoc)  "So thue bao" hoac "Ma account"
+  Ho ten                  chua "Ho va ten", "Ten khach hang", hoac bang "Ten"
+  Dia chi                 chua "Dia chi"
+  Dien thoai              chua "So dien thoai", hoac "SDT", "So dt", "Phone"
+  Dich vu                 chua "Dich vu"
+  Trang thai thue bao     chua "Trang thai"
+  Dau ky                  chua "Dau ky"
+  Ton cuoc                chua "Ton cuoc" hoac "Tien cuoc"
+  To thu                  bang "To thu"
+  Du kien chan            chua "Du kien chan"
+  Hinh thuc               chua "Hinh thuc"
+  Ghi chu                 chua "Ghi chu"
+  Cot trang thai "1"      header bang "1"; gia tri co "gach" tao trang_thai=3
+
+Header vi du cho ca hai che do:
+
+  So thue bao, Ho va ten, Dia chi, So dien thoai, Dich vu,
+  Dau ky, Ton cuoc, To thu, Du kien chan, Hinh thuc, Ghi chu
+
+Vi du dong:
+
+  0901234567, Nguyen Van A, 12 Duong A, 0912345678, Internet,
+  150000, 185000, To 1, 090..., CK, Hen chuyen khoan
+
+Ten cot co dau van duoc chap nhan thong qua normalizeSearchText. Cac alias
+trong bang tren la nhung dieu kien code hien tai; khong tu dong suy doan cot
+chi dua tren vi tri cot. Dong thieu ma thue bao bi bo qua.
+
+Chuyen doi tien:
+  - cleanAmount bo duoi thap phan .0/.00 va cac ky tu khong phai chu so.
+  - Mac dinh doc dung so VND, khong tu dong nhan 1000. Vi du "500" -> 500,
+    "1.200" -> 1200.
+  - Trong man hinh xem truoc co checkbox "File tinh theo don vi nghin dong
+    (x1.000)", mac dinh tat. Chi khi bat moi nhan so tien voi 1000.
+  - Cot Dau ky va Ton cuoc deu giu gia tri SQLite neu o rong hoac khong co cot.
+    Neu la ma moi chua co gia tri cu thi mac dinh 0. Nhap ro so 0 se ghi 0.
+
+Chon sheet va xem truoc:
+  - ExcelParser giu ten sheet trong ParsedWorkbookSheet.
+  - Chi cac sheet co header ma thue bao hop le moi duoc dua vao lua chon.
+  - Neu co tu 2 sheet hop le, nguoi dung chon mot sheet cu the hoac "Gop tat
+    ca sheet". Neu chi co 1 sheet hop le thi tu chon sheet do.
+  - ImportPreview tinh ba so truoc khi ghi SQLite: tong ma duy nhat doc duoc,
+    ma moi so voi bang dich, va ma dang hien thi se bi an neu nap ton cuoc.
+  - Nguoi dung co the huy tai buoc preview; chua co dong SQLite nao bi sua.
+  - Khi gop sheet, cac dong cua moi sheet duoc nap vao bang dich. Neu mot ma
+    xuat hien lap lai thi dong xu ly sau se thay the dong truoc.
+
+Che do "Nap Dau Ky" (isTonCuocFile=false):
+  - Nap dong cua sheet da chon (hoac tat ca sheet da chon neu gop).
+  - Dau ky duoc luu vao khach_hang.dau_ky; ton cuoc (neu co) vao
+    khach_hang.ton_cuoc.
+  - Hinh thuc/Ghi chu co the duoc hoc va luu vao so_tay_khach_hang. Neu file
+    khong co gia tri moi, gia tri da co trong So tay duoc giu.
+  - Neu may da co du lieu, UI thu tao ban chot thang tren Drive truoc khi nap;
+    loi backup duoc bao lai nhung khong tu dong huy import. Sau khi nap, UI
+    mo buoc doi chieu/dong bo Google Drive.
+
+Che do "Chi hoc So tay":
+  - Chi ghi thong tin khach hang, hinh thuc va ghi chu vao
+    so_tay_khach_hang.
+  - Tuyet doi khong insert/update/delete bang khach_hang, khong doi dau_ky,
+    ton_cuoc, trang_thai hay con_ton_cuoc.
+  - Preview dem ma moi theo bang so_tay_khach_hang; khong co ma bi an.
+
+Che do "Nap Ton Cuoc Ngay" (isTonCuocFile=true):
+  - Cap nhat danh sach thue bao con ton va cac cot nhan dien trong file.
+  - Dong trong sheet/sheet da chon duoc danh dau con_ton_cuoc=1.
+  - Cac ma cu co trong SQLite nhung vang mat khoi tap sheet da chon duoc danh dau
+    con_ton_cuoc=0, khong xoa ban ghi.
+  - Ngoai le: ban ghi trang_thai=1 hoac trang_thai=3 khong bi danh dau het ton.
+    Trang thai 2 khong nam trong ngoai le nay.
+  - Buoc don dep chi chay neu co it nhat mot ma hop le trong tap sheet da chon.
+  - Che do nay khong tao ban chot thang tu dong va khong mo buoc dong bo ngay.
+
+Che do Quick Assign:
+  - Cung cho chon sheet, xem preview va chon don vi tien.
+  - Khi gop sheet, tat ca sheet da chon cap nhat khach_hang; ket qua tra ve
+    importedAccounts de loc danh sach gan nhanh.
+
+Truong duoc luu:
+  khach_hang.dau_ky           So du dau ky tu cot Dau ky
+  khach_hang.ton_cuoc         So tien ton tu cot Ton cuoc/Tien cuoc
+  khach_hang.con_ton_cuoc     Co con trong danh sach ton hay khong
+  khach_hang.trang_thai       Trang thai thu hien tai
+  khach_hang.billing_cycle    Ky cước YYYY-MM; gan thang may khi nap dau ky
+  so_tay_khach_hang.hinh_thuc Hinh thuc thu/ghi chu hoc tu file
+
+Snapshot v3 tach thong tin tinh trong so_tay va du lieu theo ky trong ky_cuoc.
+Moi mang co updated_at doc lap de sua so dien thoai/ghi chu khong lam thay doi
+trong tai thoi gian cua trang thai thu. Snapshot v3 cu co cac truong dong nam
+trong so_tay van duoc chuyen sang ky_cuoc khi doc.
+
+
+7. GOOGLE DRIVE BACKUP
+----------------------
+
+CloudSyncService dung GoogleSignIn voi drive.appdata, lay access token va gan
+Bearer token bang _GoogleAuthClient (http.BaseClient), sau do goi Google Drive
+API v3.
+
+Ten file:
+  latest.json
+  monthly_YYYY_MM.json
+  recent_<UTC microseconds>.json
+
+Noi dung file la snapshot JSON v3. appProperties tren file co:
+  so_tay_count
+  pending_count
+
+Luot dong bo:
+  1. Dang nhap/cap quyen Google Drive.
+  2. Chay di tru du lieu Firestore cu neu can.
+  3. previewSync doc SQLite va latest.json, kiem tra owner_uid, billing_cycle
+     va Date header cua Drive truoc khi tra MergePreview.
+  4. Nguoi dung xem doi chieu va xac nhan.
+  5. commitSync ghi latest.json, recent moi va monthly neu duoc yeu cau.
+  6. Apply snapshot vao SQLite va xoa cac recent cu hon 5 ban.
+
+Khôi phuc:
+  - listBackups liet ke file monthly va recent.
+  - restoreBackup co che do merge hoac replace.
+  - replace luu local_snapshot_backup truoc khi thay.
+  - Khong xoa du lieu Drive khi restore.
+
+Google Drive khong tu dong dong bo moi sua doi local. Nguoi dung bam dong bo
+sau khi xem preview. Firebase Auth va Google Sign-In la hai phien dang nhap
+khac nhau; file thuoc tai khoan Google duoc cap quyen Drive, khong phai UID
+Firebase. Neu owner_uid trong snapshot Drive khac Firebase UID dang nhap, doc
+snapshot bi chan. Neu dong ho thiet bi lech Drive tren 5 phut, UI canh bao
+truoc khi cho xac nhan dong bo.
+
+
+8. FIREBASE CHI QUAN LY BAN QUYEN
+---------------------------------
+
+Firestore document:
+  users/{uid}
+
+Fields duoc cho phep trong rules cuoi:
+  expire_at          timestamp
+  is_active          boolean
+  active_device_id   string
+
+Firebase Auth van co email dang nhap; khong luu email hoac ho_ten trong
+Firestore license profile theo schema hien tai. Trial tao expire_at sau 14
+ngay. Offline license cache tren may co expire_at va last_online_at; chi cho
+offline toi da 7 ngay va khong qua expire_at. Dang nhap/validate kiem tra
+active_device_id de gioi han thiet bi.
+
+firestore.rules:
+  - Cho owner doc profile users/{uid}.
+  - Tao profile co gioi han expire_at.
+  - Cap nhat active_device_id.
+  - Khong con rules cho backups, sync_customers, sync_state.
+
+firestore.indexes.json khong con index backup.
+
+
+9. DI TRU DU LIEU FIRESTORE CU SANG DRIVE
+------------------------------------------
+
+Dung cho tai khoan co profile cu va cac collection cu:
+  users/{uid}/backups/*
+  users/{uid}/sync_customers/*
+  users/{uid}/sync_state/*
+
+CloudSyncService kiem tra profile cu (ho_ten/email), doc cac collection tren,
+chuyen cac JSON va sync_customers thanh snapshot v3, ghi vao Drive, doc lai
+latest.json de xac nhan parse duoc, sau do moi xoa documents Firestore cu va
+xoa ho_ten/email khoi profile. Co danh dau migration trong SharedPreferences.
+
+Thu tu deploy quan trong:
+  1. Dung firestore.migration.rules tam thoi. Rules nay cho phep owner doc
+     cac subcollection cu va update profile cu de app chuyen du lieu.
+  2. Phat hanh app co ma chuyen doi. Nhan vien can dang nhap Google Drive va
+     chay app de backup cu duoc chuyen.
+  3. Xac nhan cac tai khoan can giu du lieu da di tru.
+  4. Deploy firestore.rules cuoi, khong con quyen truy cap subcollection.
+
+KHONG deploy rules cuoi truoc khi di tru xong: app se mat quyen doc backup cu.
+KHONG xoa thu cong collection cu truoc khi ban sao Drive duoc doc xac minh.
+firestore.migration.rules chi la rules tam, khong de lam rules san pham.
+
+
+10. CAU HINH GOOGLE CAN LAM NGOAI SOURCE CODE
+---------------------------------------------
+
+  - Them SHA-1 Debug va Release cua Android app vao Firebase Android app.
+  - Tai google-services.json moi vao android/app/ sau khi them fingerprint.
+  - Enable Google Drive API trong Google Cloud Console cung Firebase project.
+  - Cau hinh OAuth consent screen va scope drive.appdata.
+  - Khi OAuth dang Testing, them email tester vao danh sach Test users.
+  - Kiem tra tren thiet bi Android co SHA-1 da dang ky.
+
+Dependencies trong pubspec.yaml:
+  google_sign_in: ^6.2.2
+  googleapis: ^13.2.0
+  http: ^1.2.2
+
+Phan quyen OAuth, SHA-1, API enable va deploy rules khong the tu hoan tat chi
+bang thay doi Dart code.
+
+
+11. FILE VA HAM CAN DOC KHI PHAN TICH TIEP
+------------------------------------------
+
+lib/services/db_helper.dart
+  DbHelper.db                  Tao/migrate SQLite version 8
+  setCurrentUserId             Gan UID cho cac truy van local
+  claimLegacyData              Chuyen dong __legacy__ sang UID
+  readLocalSnapshot            Doc va tao snapshot v3 tu SQLite
+  mergeSnapshots               Smart Merge
+  encodeNotebookBackup         Serialize snapshot JSON v3
+  parseNotebookBackup          Validate/normalize JSON v1-v3
+  cleanAmount                  Doc VND mac dinh; x1.000 theo tuy chon
+  findImportableSheetIndexes   Tim sheet co cot ma thue bao
+  previewImportRowsList        Dem ma doc duoc/moi/bi an truoc khi ghi
+  importRowsList               Nạp dau ky/ton cuoc/chi hoc So tay
+  saveLocalSnapshotBackup      Luu ban du phong SQLite local
+  applySnapshot                Restore snapshot vao SQLite
+
+lib/services/excel_parser.dart
+  parseWorkbook                Doc file trong isolate, giu ten tung sheet
+  parseFileToSheets            API tuong thich cu, tra ve cac dong moi sheet
+
+lib/services/cloud_sync_service.dart
+  previewSync                  Doi chieu SQLite voi Drive latest.json
+  commitSync                   Ghi Drive va apply SQLite
+  listBackups                  Liet ke moc backup monthly/recent
+  restoreBackup                Merge/replace tu Drive
+  _migrateLegacyFirestoreBackups Di tru du lieu Firestore cu
+  _upsertSnapshot              Tao/cap nhat file appDataFolder
+
+lib/services/auth_license_service.dart
+  register/login/validateAccess Quan ly profile va xac thuc ban quyen
+  _saveOfflineLicense           Luu cache ban quyen SharedPreferences
+
+lib/main.dart
+  _prepare                      Set UID, validate license, claim legacy data,
+                                kiem tra backup Drive khi local rong
+
+lib/screens/home_screen.dart
+  _showCloudSyncDialog          UI preview va xac nhan dong bo
+  _exportNotebookBackup         Tao va chia se JSON local
+  _restoreCloudBackup           Chon moc va che do restore
+  _restoreLocalSafetyBackup     Phuc hoi du phong SQLite
+
+
+Ket thuc
+--------
+Nguon du lieu chinh dang lam viec la SQLite tren may. Google Drive la noi giu
+cac ban JSON backup de dong bo/chuyen may. Firebase chi xac thuc tai khoan va
+ban quyen. DbHelper v3 va Smart Merge la lop xu ly snapshot trung tam; moi
+thay doi backup nen giu nguyen format, phan tach so_tay/ky_cuoc va pham vi
+user_id.

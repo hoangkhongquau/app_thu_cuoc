@@ -3,7 +3,6 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../services/cloud_sync_service.dart';
 import '../services/db_helper.dart';
 import '../services/excel_parser.dart';
 import '../theme/app_theme.dart';
@@ -40,15 +39,114 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
       if (selectedFile == null || !mounted) return;
 
       final Uint8List bytes = await selectedFile.readAsBytes();
-      final sheets = await ExcelParser.parseFileToSheets(
+      final workbook = await ExcelParser.parseWorkbook(
         selectedFile.name,
         bytes,
       );
-      final result = await DbHelper.importRowsList(
-        sheets,
+      if (!mounted) return;
+      final sheets = workbook.map((sheet) => sheet.rows).toList();
+      final validIndexes = DbHelper.findImportableSheetIndexes(sheets);
+      if (validIndexes.isEmpty) {
+        throw const FormatException(
+          'Không tìm thấy sheet có tiêu đề Số thuê bao hoặc Mã account.',
+        );
+      }
+      final selectedIndexes = validIndexes.length == 1
+          ? validIndexes
+          : await showDialog<List<int>>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Chọn sheet cần nạp'),
+                content: SizedBox(
+                  width: double.maxFinite,
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      for (final index in validIndexes)
+                        ListTile(
+                          title: Text(workbook[index].name),
+                          onTap: () => Navigator.pop(context, [index]),
+                        ),
+                    ],
+                  ),
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: const Text('Hủy'),
+                  ),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(context, validIndexes),
+                    child: const Text('Gộp tất cả sheet'),
+                  ),
+                ],
+              ),
+            );
+      if (!mounted || selectedIndexes == null || selectedIndexes.isEmpty) {
+        return;
+      }
+      final selectedSheets = [
+        for (final index in selectedIndexes) sheets[index],
+      ];
+      final preview = await DbHelper.previewImportRowsList(
+        selectedSheets,
         isTonCuocFile: false,
       );
-      await CloudSyncService.instance.markLocalChanged();
+      if (!mounted) return;
+      if (preview.totalAccounts == 0) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Sheet đã chọn không có mã thuê bao.')),
+        );
+        return;
+      }
+      var amountsInThousands = false;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Xem trước danh sách đầu kỳ'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Tổng mã đọc được: ${preview.totalAccounts}'),
+                  Text('Số mã mới: ${preview.newAccounts}'),
+                  const Text('Số mã sẽ bị ẩn (hết tồn): 0'),
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: amountsInThousands,
+                    onChanged: (value) => setDialogState(
+                      () => amountsInThousands = value ?? false,
+                    ),
+                    title: const Text(
+                      'File tính theo đơn vị nghìn đồng (x1.000)',
+                    ),
+                    controlAffinity: ListTileControlAffinity.leading,
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Hủy'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Xác nhận nạp'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true) return;
+      final result = await DbHelper.importRowsList(
+        selectedSheets,
+        isTonCuocFile: false,
+        updateCurrentForAllSheets: true,
+        amountsInThousands: amountsInThousands,
+      );
       await _loadCustomers(result.importedAccounts);
     } on Exception catch (error) {
       if (mounted) {
@@ -123,20 +221,6 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
       return;
     } finally {
       if (mounted) setState(() => _savingAccounts.remove(account));
-    }
-
-    try {
-      await CloudSyncService.instance.markLocalChanged();
-    } on Exception catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Đã lưu trên máy nhưng không thể đánh dấu đồng bộ: $error',
-            ),
-          ),
-        );
-      }
     }
   }
 

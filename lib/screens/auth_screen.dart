@@ -108,6 +108,37 @@ class _AuthScreenState extends State<AuthScreen> {
     }
   }
 
+  Future<void> _signInWithGoogle() async {
+    if (_isSubmitting) return;
+    setState(() {
+      _isSubmitting = true;
+      _errorMessage = null;
+    });
+
+    try {
+      await AuthLicenseService.instance.loginWithGoogle();
+    } on FirebaseAuthException catch (error) {
+      if (mounted) {
+        setState(() => _errorMessage = _authErrorMessage(error));
+      }
+    } on FirebaseException catch (error) {
+      if (mounted) {
+        setState(
+          () =>
+              _errorMessage = error.message ?? 'Lỗi Firebase (${error.code}).',
+        );
+      }
+    } on Exception catch (error) {
+      if (mounted) {
+        setState(
+          () => _errorMessage = 'Không thể đăng nhập bằng Google: $error',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmitting = false);
+    }
+  }
+
   String _authErrorMessage(FirebaseAuthException error) {
     switch (error.code) {
       case 'invalid-email':
@@ -163,7 +194,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       ),
                       const SizedBox(height: 20),
                       const Text(
-                        'Thu cước nhanh',
+                        'Thu Cước Việt',
                         textAlign: TextAlign.center,
                         style: TextStyle(
                           fontSize: 24,
@@ -175,7 +206,7 @@ class _AuthScreenState extends State<AuthScreen> {
                       Text(
                         _isCreatingAccount
                             ? 'Tạo tài khoản để bắt đầu'
-                            : 'Đăng nhập để tiếp tục',
+                            : 'Đăng nhập để tiếp tục đi tuyến',
                         textAlign: TextAlign.center,
                         style: const TextStyle(
                           fontSize: 14,
@@ -210,7 +241,7 @@ class _AuthScreenState extends State<AuthScreen> {
                         keyboardType: TextInputType.emailAddress,
                         autofillHints: const [AutofillHints.username],
                         decoration: const InputDecoration(
-                          hintText: 'Email',
+                          hintText: 'Email nhân viên',
                           prefixIcon: Icon(
                             Icons.email_outlined,
                             color: AppColors.textSecondary,
@@ -286,6 +317,22 @@ class _AuthScreenState extends State<AuthScreen> {
                                     : 'Đăng nhập',
                               ),
                       ),
+                      if (!_isCreatingAccount) ...[
+                        const SizedBox(height: 8),
+                        OutlinedButton.icon(
+                          onPressed: _isSubmitting ? null : _signInWithGoogle,
+                          icon: const Icon(Icons.g_mobiledata_rounded),
+                          label: const Text('Tiếp tục với Google'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: AppColors.textPrimary,
+                            minimumSize: const Size(double.infinity, 48),
+                            side: const BorderSide(color: AppColors.border),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                          ),
+                        ),
+                      ],
                       if (!_isCreatingAccount)
                         TextButton(
                           onPressed: _isSubmitting ? null : _sendPasswordReset,

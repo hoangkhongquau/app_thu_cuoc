@@ -6,21 +6,15 @@ void main() {
   test('builds a 14-day trial profile with the required fields', () {
     final now = DateTime.utc(2026, 11, 26, 6);
     final profile = AuthLicenseService.trialProfileData(
-      fullName: '  Nguyễn An  ',
-      email: '  an@example.com ',
       deviceId: 'install:device-1',
       now: now,
     );
 
     expect(profile.keys.toSet(), {
-      'ho_ten',
-      'email',
       'expire_at',
       'is_active',
       'active_device_id',
     });
-    expect(profile['ho_ten'], 'Nguyễn An');
-    expect(profile['email'], 'an@example.com');
     expect(
       profile['expire_at'],
       Timestamp.fromDate(DateTime.utc(2026, 12, 10, 6)),
