@@ -16,12 +16,14 @@ import 'screens/quick_assign_screen.dart';
 import 'services/auth_license_service.dart';
 import 'services/cloud_sync_service.dart';
 import 'services/db_helper.dart';
+import 'services/task_reminder_service.dart';
 import 'theme/app_theme.dart';
 
 export 'services/db_helper.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  TaskReminderService.initializeTimeZoneDatabase();
   if (kIsWeb) {
     databaseFactory = databaseFactoryFfiWeb;
   } else if (Platform.isWindows || Platform.isLinux) {

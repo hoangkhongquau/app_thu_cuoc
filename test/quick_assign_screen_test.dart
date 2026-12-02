@@ -15,4 +15,17 @@ void main() {
     expect(find.text('.CSV'), findsOneWidget);
     expect(find.text('Chọn file từ máy'), findsOneWidget);
   });
+
+  testWidgets(
+    'allows skipping the initial upload when onboarding callback exists',
+    (tester) async {
+      var skipped = false;
+      await tester.pumpWidget(
+        MaterialApp(home: QuickAssignScreen(onFinished: () => skipped = true)),
+      );
+
+      await tester.tap(find.text('Bỏ qua, nạp sau'));
+      expect(skipped, isTrue);
+    },
+  );
 }

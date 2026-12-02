@@ -394,8 +394,9 @@ active_device_id de gioi han thiet bi.
 firestore.rules:
   - Cho owner doc profile users/{uid}.
   - Tao profile co gioi han expire_at.
-  - Cap nhat active_device_id.
-  - Khong con rules cho backups, sync_customers, sync_state.
+  - Chi cap nhat active_device_id tren profile moi va profile legacy hop le.
+  - Cho owner doc/ghi cac subcollection backups, sync_customers, sync_state
+    cua chinh UID do; khong co quyen truy cap cheo UID.
 
 firestore.indexes.json khong con index backup.
 
@@ -413,17 +414,15 @@ chuyen cac JSON va sync_customers thanh snapshot v3, ghi vao Drive, doc lai
 latest.json de xac nhan parse duoc, sau do moi xoa documents Firestore cu va
 xoa ho_ten/email khoi profile. Co danh dau migration trong SharedPreferences.
 
-Thu tu deploy quan trong:
-  1. Dung firestore.migration.rules tam thoi. Rules nay cho phep owner doc
-     cac subcollection cu va update profile cu de app chuyen du lieu.
-  2. Phat hanh app co ma chuyen doi. Nhan vien can dang nhap Google Drive va
-     chay app de backup cu duoc chuyen.
-  3. Xac nhan cac tai khoan can giu du lieu da di tru.
-  4. Deploy firestore.rules cuoi, khong con quyen truy cap subcollection.
+firestore.rules cho phep owner tiep tuc truy cap cac subcollection cu trong khi
+chua di tru. Khi da cap quyen Google Drive, app ghi va doc xac minh snapshot
+Drive truoc khi xoa documents Firestore cu va bo ho_ten/email khoi profile.
+Neu chua cap quyen Drive hoac migration that bai, documents cu duoc giu lai.
 
-KHONG deploy rules cuoi truoc khi di tru xong: app se mat quyen doc backup cu.
-KHONG xoa thu cong collection cu truoc khi ban sao Drive duoc doc xac minh.
-firestore.migration.rules chi la rules tam, khong de lam rules san pham.
+firestore.migration.rules la rules chuyen tiep; cau hinh lau dai la
+firestore.rules. KHONG xoa thu cong collection cu truoc khi ban sao Drive duoc
+doc xac minh. Quyen cua subcollection chi danh cho UID dang dang nhap, khong
+cho phep tai khoan khac doc/ghi.
 
 
 10. CAU HINH GOOGLE CAN LAM NGOAI SOURCE CODE

@@ -1,6 +1,6 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_timezone/flutter_timezone.dart';
-import 'package:timezone/data/latest.dart' as tz_data;
+import 'package:timezone/data/latest_all.dart' as tz_data;
 import 'package:timezone/timezone.dart' as tz;
 
 class TaskReminderService {
@@ -13,13 +13,24 @@ class TaskReminderService {
   Future<void>? _initialization;
   Future<void>? _permissionRequest;
   bool _permissionsGranted = false;
+  static bool _timeZoneDatabaseInitialized = false;
+
+  static void initializeTimeZoneDatabase() {
+    if (_timeZoneDatabaseInitialized) return;
+    tz_data.initializeTimeZones();
+    _timeZoneDatabaseInitialized = true;
+  }
+
+  static String normalizeTimeZoneId(String identifier) =>
+      identifier == 'Asia/Saigon' ? 'Asia/Ho_Chi_Minh' : identifier;
 
   Future<void> initialize() => _initialization ??= _initialize();
 
   Future<void> _initialize() async {
-    tz_data.initializeTimeZones();
+    initializeTimeZoneDatabase();
     final timezone = await FlutterTimezone.getLocalTimezone();
-    tz.setLocalLocation(tz.getLocation(timezone.identifier));
+    final identifier = normalizeTimeZoneId(timezone.identifier);
+    tz.setLocalLocation(tz.getLocation(identifier));
     await _notifications.initialize(
       settings: const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),

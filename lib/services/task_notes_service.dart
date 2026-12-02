@@ -104,7 +104,8 @@ class TaskNotesService {
     final database = await DbHelper.db;
     return database.query(
       'ghi_chu',
-      where: 'user_id = ? AND (sync_status = 2 OR '
+      where:
+          'user_id = ? AND (sync_status = 2 OR '
           '(sync_google = 1 AND sync_status = 1))',
       whereArgs: [DbHelper.currentUserId],
       orderBy: 'updated_at ASC',
@@ -119,6 +120,20 @@ class TaskNotesService {
       [DbHelper.currentUserId],
     );
     return Sqflite.firstIntValue(rows) ?? 0;
+  }
+
+  Future<bool> isKnownCustomer(String account) async {
+    final normalizedAccount = account.trim();
+    if (normalizedAccount.isEmpty) return false;
+    final database = await DbHelper.db;
+    final userId = DbHelper.currentUserId;
+    final rows = await database.rawQuery(
+      'SELECT 1 FROM khach_hang WHERE user_id = ? AND ma_tb = ? '
+      'UNION SELECT 1 FROM so_tay_khach_hang '
+      'WHERE user_id = ? AND ma_tb = ? LIMIT 1',
+      [userId, normalizedAccount, userId, normalizedAccount],
+    );
+    return rows.isNotEmpty;
   }
 
   Future<void> saveTask({
@@ -163,8 +178,7 @@ class TaskNotesService {
     }
     final existing = existingRows.isEmpty ? null : existingRows.single;
     final googleTaskId = (existing?['google_task_id'] ?? '').toString();
-    final previousSyncStatus =
-        (existing?['sync_status'] as num?)?.toInt() ?? 0;
+    final previousSyncStatus = (existing?['sync_status'] as num?)?.toInt() ?? 0;
     final syncStatus = syncGoogle
         ? 1
         : googleTaskId.isNotEmpty
@@ -260,7 +274,10 @@ class TaskNotesService {
     );
   }
 
-  Future<void> setGroupGoogleTaskListId(String groupId, String taskListId) async {
+  Future<void> setGroupGoogleTaskListId(
+    String groupId,
+    String taskListId,
+  ) async {
     final database = await DbHelper.db;
     final userId = DbHelper.currentUserId;
     final updated = await database.update(
@@ -385,7 +402,7 @@ class TaskNotesService {
     required String id,
     required String googleTaskId,
     required String taskListId,
-    required String updatedAt,
+    String? updatedAt,
   }) async {
     final database = await DbHelper.db;
     final updated = await database.update(
@@ -394,7 +411,7 @@ class TaskNotesService {
         'google_task_id': googleTaskId,
         'google_tasklist_id': taskListId,
         'sync_status': 0,
-        'updated_at': updatedAt,
+        'updated_at': ?updatedAt,
       },
       where: 'user_id = ? AND id = ?',
       whereArgs: [DbHelper.currentUserId, id],
@@ -406,17 +423,25 @@ class TaskNotesService {
     final database = await DbHelper.db;
     final updated = await database.update(
       'ghi_chu',
-      {
-        'google_task_id': '',
-        'google_tasklist_id': '',
-        'sync_status': 0,
-      },
+      {'google_task_id': '', 'google_tasklist_id': '', 'sync_status': 0},
       where: 'user_id = ? AND id = ?',
       whereArgs: [DbHelper.currentUserId, id],
     );
     if (updated == 0) {
       throw StateError('Không tìm thấy công việc đã xóa cần đồng bộ.');
     }
+  }
+
+  Future<bool> isKnownGroup(String groupId) async {
+    final database = await DbHelper.db;
+    final rows = await database.query(
+      'nhom_ghi_chu',
+      columns: ['id'],
+      where: 'user_id = ? AND id = ?',
+      whereArgs: [DbHelper.currentUserId, groupId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
   }
 
   static String _validateDate(String value) {

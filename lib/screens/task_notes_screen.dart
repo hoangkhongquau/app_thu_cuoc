@@ -8,6 +8,7 @@ import '../services/google_tasks_sync_service.dart';
 import '../services/task_notes_service.dart';
 import '../services/task_reminder_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_motion.dart';
 
 class TaskNotesScreen extends StatefulWidget {
   const TaskNotesScreen({
@@ -377,7 +378,12 @@ class TaskNotesScreenState extends State<TaskNotesScreen> {
           if (tasks.isEmpty)
             _buildEmptyState()
           else
-            for (final task in tasks) _buildTaskCard(task),
+            for (var index = 0; index < tasks.length; index++)
+              StaggeredSlideIn(
+                key: ValueKey(tasks[index]['id']),
+                index: index,
+                child: _buildTaskCard(tasks[index]),
+              ),
         ],
       ),
     );

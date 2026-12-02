@@ -1,0 +1,341 @@
+TAI LIEU TONG HOP TOAN BO GIAO DIEN
+Ung dung: Thu Cuoc Viet
+Pham vi: cac man hinh va luong tuong tac dang co trong source Flutter.
+
+======================================================================
+1. TONG QUAN VA DIEU HUONG
+======================================================================
+
+Ung dung su dung Material 3. Mau chu dao la do (#D92D20), nen xam nhat,
+the card trang, vien xam xanh va cac mau trang thai xanh la/cam/xanh duong.
+Thanh dieu huong chinh nam sat day man hinh, dang dang vien tron noi tren nen
+trang.
+
+Sau khi Firebase khoi tao, luong man hinh chinh:
+  1. Dang kiem tra tai khoan.
+  2. Neu chua dang nhap: man hinh Dang nhap Google.
+  3. Neu dang nhap: kiem tra ban quyen, tai du lieu va chuan bi du lieu.
+  4. Neu ban quyen het han: man hinh Gia han ban quyen.
+  5. Neu tai khoan moi/chua co du lieu: hoi khoi phuc Drive neu co ban sao luu;
+     neu khong, hien luong nap file dau ky va cho phep bo qua.
+  6. Vao giao dien chinh gom bon tab:
+       - Thu cuoc
+       - Gia han
+       - Ghi chu
+       - Tien ich
+
+Trang thai khoi dong co the hien vong xoay va thong bao dang kiem tra/
+chuan bi. Neu Firebase hoac tai du lieu loi, hien thong bao loi va nut thu lai
+khi co the.
+
+======================================================================
+2. DANG NHAP GOOGLE
+======================================================================
+
+File: lib/screens/auth_screen.dart
+
+Thanh phan:
+  - Bieu tuong bien lai trong o nen hong nhat.
+  - Ten ung dung "Thu Cuoc Viet".
+  - Loi moi dang nhap "Dang nhap de tiep tuc di tuyen".
+  - Mot nut duy nhat: "Tiep tuc voi tai khoan Google".
+
+Khi dang xu ly, nut bi khoa va hien vong xoay. Loi dang nhap/Firebase duoc
+hien ngay tren nut. Khong con form email, mat khau, tao tai khoan hoac quen
+mat khau tren giao dien.
+
+======================================================================
+3. ONBOARDING: NAP DAU KY VA GAN NHANH HINH THUC
+======================================================================
+
+File: lib/screens/quick_assign_screen.dart
+Tieu de app bar: "Gan nhanh hinh thuc".
+
+Thanh tien trinh gom ba buoc:
+  1. Chon file
+  2. Gan hinh thuc
+  3. Hoan tat
+
+Buoc 1 - Chon file Dau ky:
+  - Card gioi thieu file Excel/CSV.
+  - Dinh dang ho tro: .XLSX va .CSV.
+  - Nut "Chon file tu may".
+  - Ghi chu yeu cau co cot So thue bao/Ma account; cot To thu giup nhan dien
+    khu vuc.
+  - Khi la onboarding tai khoan moi, co nut "Bo qua, nap sau".
+  - Khi doc file co nhieu sheet, hien hop thoai chon sheet hoac gop cac sheet.
+  - Hop thoai xem truoc hien tong ma, ma moi, ma se an va tuy chon so tien theo
+    don vi nghin dong; co nut Huy/Xac nhan nap.
+
+Buoc 2 - Gan hinh thuc:
+  - Hien tien do da gan va tong so thue bao.
+  - Loc nhanh "Chi hien chua gan".
+  - Tim theo ten, ma account, dia chi.
+  - Chip loc khu vuc.
+  - Moi the khach hang co chip gan nhanh: TT, CK, HD, IN HOA DON, TTT.
+  - Thay doi duoc luu ngay vao So tay.
+  - Nut cuoi trang "Luu & Hoan tat (da gan/tong so)".
+
+Buoc 3 - Hoan tat:
+  - Bieu tuong thanh cong, thong bao da luu.
+  - Hien tong da gan va thong ke TT/CK/HD cung cac hinh thuc khac neu co.
+  - Nut "Ve danh sach Thu cuoc".
+
+======================================================================
+4. MAN HINH CHINH - THANH DIEU HUONG
+======================================================================
+
+File chinh: lib/screens/home_screen.dart
+Widget the khach hang: lib/widgets/customer_card.dart
+
+Bon tab o thanh dieu huong duoi:
+  - Thu cuoc: danh sach va trang thai thu cua ky hien tai.
+  - Gia han: danh sach khach hang theo doi gia han.
+  - Ghi chu: lich, nhom va cong viec/ghi chu di tuyen.
+  - Tien ich: tai khoan, nhap/xuat, sao luu, dinh vi, ban quyen.
+
+Chuyen dong giao dien:
+  - Dung AppMotion voi thoi luong chuyen tab 240 ms, chuyen dong nhanh
+    156 ms va Curves.easeOutCubic.
+  - Noi dung tab fade/slide nhe khi chuyen tab.
+  - Ba so lieu tong ket chay so trong 340 ms.
+  - The khach hang, gia han va ghi chu xuat hien lan luot theo danh sach.
+  - Nut tien ich va thanh dieu huong co hieu ung nhan 0.96 lan va rung nhe
+    tren Android/iOS.
+
+Tieu de app bar thay doi theo tab:
+  - "Thu Cuoc"
+  - "Nhac Gia Han"
+  - "Ghi Chu Di Tuyen"
+  - "Tien Ich"
+
+======================================================================
+5. TAB THU CUOC
+======================================================================
+
+5.1. Dau trang va dieu khien
+  - The tong hop ba so lieu: Tien mat cam, Da gach no, Gach chua thu; so
+    tien chay tu 0 den gia tri hien tai.
+  - O tim kiem theo ten, ma account, so dien thoai, ghi chu; co nut xoa tu
+    khoa tim kiem.
+  - Nut Loc mo bottom sheet bo loc.
+  - Nut Sap xep mo menu:
+       + Mac dinh
+       + So tien: cao -> thap
+       + So tien: thap -> cao
+       + Ngay chan: som nhat
+    Ngay chan trong/khong hop le duoc dua xuong cuoi. Trang thai Tim nha quanh
+    day uu tien sap xep theo khoang cach.
+  - App bar co nut doi chieu/dong bo Google Drive va nut Thao tac nhanh.
+  - Cham mau vang tren nut dong bo bao hieu co thay doi chua dong bo.
+
+5.2. Bottom sheet Loc danh sach
+  - Co thanh nam keo va bo goc tren.
+  - Nhom "Thon / Khu vuc": chip Tat ca va cac khu vuc co trong du lieu.
+  - Nhom "Hinh thuc thu": Co danh dau HT, Tat ca, TT, CK, TTT, IN HOA DON,
+    HD, Trong.
+  - Chip dang chon co nen do, chu trang.
+  - Cong tac "Chi hien thue bao sap chan".
+  - Hai nut chia deu chieu ngang: "Xoa loc" va "Ap dung".
+
+5.3. Chip trang thai thu
+  - Hom nay (so tac dong).
+  - Tat ca (tong so).
+  - Chua thu.
+  - Da thu TM.
+  - Da gach no cuoc.
+  - Da gach chua thu.
+  - Hen lai.
+
+5.4. The khach hang
+  - Ten khach hoac ma account; cham ma account de sao chep.
+  - So tien no, trang thai thu, ngay/gio tac dong hom nay.
+  - Huy hieu khu vuc, dich vu, hinh thuc, ngay du kien chan, trang thai thue bao.
+  - So dien thoai bam duoc; dia chi va ghi chu neu co.
+  - Nut Thu tien/Doi trang thai mo bottom sheet chon Tien mat, Da gach no cuoc,
+    Gach chua thu.
+  - Nut Hen lai/Bỏ hen.
+  - Nut mo Google Maps neu co toa do; nut luu GPS; nut sua Hinh thuc/Ghi chu.
+  - Bottom sheet so dien thoai co cac thao tac sao chep, goi, nhan tin.
+  - Hop thoai sua Hinh thuc/Ghi chu cho chon TT/CK/TTT/IN HOA DON/HD, nhap ghi
+    chu duong di/nhac nho va xoa toa do GPS da luu.
+
+5.5. Trang thai rong
+  - Chua co du lieu: bieu tuong hop, thong bao "Chua co du lieu thu cuoc" va
+    nut "Nap file Dau ky ngay".
+  - Co du lieu nhung khong khop bo loc: thong bao khong co thue bao khop va
+    goi y chon Tat ca.
+
+======================================================================
+6. TAB GIA HAN
+======================================================================
+
+  - App bar co nut "Them".
+  - Ba the thong ke bam duoc: Sap het han, Da het han, Con han.
+  - Chip loc: Tat ca, Sap het, Da het, Con han; so luong hien tren chip.
+  - O tim theo ten, account, so dien thoai; co nut xoa tim kiem.
+  - The gia han hien ten, ma account, so dien thoai/dia chi/ghi chu neu co,
+    ngay gia han, ngay het han va so ngay con lai/qua han.
+  - Thao tac tren the: tiep tuc gia han, goi/nhan tin khach, sua hoac xoa ban ghi.
+  - Trang thai rong co nut "Them khach gia han".
+
+Form bottom sheet Them/Sua gia han:
+  - Ten khach hang (bat buoc), Ma Account (bat buoc).
+  - So dien thoai, dia chi.
+  - Ngay gia han va nut chon lich.
+  - Thoi han nhanh: 3, 6, 12 thang; hoac nhap so thang khac.
+  - Khung xem truoc ngay het han va so ngay con/qua han.
+  - Ghi chu va nut "Luu gia han".
+
+Hop thoai xoa yeu cau xac nhan. Thao tac so dien thoai gom Sao chep, Goi dien,
+Nhan tin gia han voi noi dung goi y.
+
+======================================================================
+7. TAB GHI CHU / CONG VIEC DI TUYEN
+======================================================================
+
+File: lib/screens/task_notes_screen.dart
+Nut tren app bar:
+  - Dong bo Google Tasks; cham vang khi con thay doi cho dong bo.
+  - Them viec.
+
+Noi dung:
+  - Hang chip chon "Tat ca" hoac tung nhom; nut "Tao nhom".
+  - Lich co the doi dang tuan/thang; ngay co cong viec duoc danh dau.
+  - Cham ngay tren lich de loc cong viec theo ngay.
+  - Chip loc: Tat ca, Hom nay, Qua han, Sap toi, Ghi chu thuong, Da xong.
+  - Danh sach the cong viec.
+  - Trang thai trong hien "Chua co cong viec phu hop" va nut "Them viec".
+  - Keo xuong de tai lai du lieu.
+
+The cong viec:
+  - Nut danh dau hoan thanh/chua xong.
+  - Tieu de, noi dung, nhom, hen gio/ngay va trang thai qua han.
+  - Huy hieu Google Tasks/Cho dong bo.
+  - Huy hieu ma thue bao lien ket; bam de mo khach hang tuong ung.
+  - Menu Sua/Xoa va nut gan sao uu tien.
+  - Xoa cong viec co hop thoai xac nhan.
+
+Form Them/Sua cong viec:
+  - Tieu de viec (bat buoc), Chi tiet ghi chu.
+  - Hen gio nhanh: Chieu nay 14:00, Toi nay 19:00, Sang mai 08:00.
+  - Nut Chon lich mo chon ngay va gio; nut Bo lich xoa hen.
+  - Dropdown Nhom cong viec.
+  - Cong tac "Day sang Google Tasks".
+  - Ma thue bao lien ket (tuy chon).
+  - Nut "Luu cong viec".
+  - Tao nhom dung hop thoai nhap ten. Loi nhap/nhac gio/dong bo hien qua
+    SnackBar; loi tai trang hien nut "Thu lai".
+
+======================================================================
+8. TAB TIEN ICH
+======================================================================
+
+  - The tai khoan: chu cai dai dien, ten/email tai khoan.
+  - Luoi cong cu hai cot:
+       + Gan nhanh hinh thuc.
+       + Nap du lieu (Excel/CSV).
+       + Xuat bao cao.
+       + Dong bo Google Drive.
+       + Sao luu So tay.
+       + Khoi phuc So tay.
+       + Tim nha quanh day/Tat tim quanh day.
+       + Gia han ban quyen.
+  - Nut Dang xuat o cuoi trang; co hop thoai xac nhan.
+
+======================================================================
+9. THAO TAC NHANH, NHAP/XUAT VA SAO LUU
+======================================================================
+
+Bottom sheet "Thao tac nhanh":
+  - Gan nhanh HT.
+  - Nhap file Dau ky.
+  - Xuat bao cao.
+  - Tim nha quanh day/Tat tim quanh day.
+  - Neu bat dinh vi: chon ban kinh 200 m, 500 m, 1 km hoac Tat ca.
+  - Xem/Tat "Tac dong hom nay".
+  - Sao luu So tay, Khoi phuc So tay, Gia han ban quyen, Dang xuat.
+
+Nhap du lieu tu tab Thu cuoc:
+  1. Chon che do Dau ky, Ton cuoc ngay hoac Chi hoc So tay.
+  2. Chon file .xlsx/.csv va sheet can nap (co the gop tat ca sheet).
+  3. Xem truoc so ma, so ma moi, so ma an; chon don vi nghin dong neu can.
+  4. Xac nhan nap.
+  5. Neu co khach quen thu truc tiep vang khoi file dau ky, hien danh sach de
+     kiem tra; danh sach nay khong tu xoa khach.
+
+Xuat bao cao: tao CSV danh sach thu cuoc va mo bang chia se he thong.
+
+Sao luu: tao file JSON So tay/ky cuoc/gia han/ghi chu va mo bang chia se.
+
+Khoi phuc:
+  - Chon ban tren Google Drive, ban du phong cuc bo gan nhat hoac file JSON.
+  - Chon moc ban sao Drive: ban chot thang hoac ban gan day.
+  - Chon Gop vao may hoac Thay toan bo; khi thay toan bo, app luu du phong
+    cuc bo truoc.
+
+Dong bo Google Drive:
+  - Hien trang doi chieu du lieu tren may va Drive.
+  - Cho chon gop du lieu hoac chon bo du lieu ky cuoc tren may/Drive neu lech
+    ky.
+  - Hien canh bao khi dong ho lech va thong bao thanh cong/that bai.
+
+Dinh vi:
+  - Xin quyen vi tri neu can.
+  - Loc khach chua thu theo khoang cach; co tuy chon ban kinh.
+  - Luu toa do tai nha khach hoac mo Google Maps chi duong.
+
+======================================================================
+10. GIA HAN BAN QUYEN
+======================================================================
+
+Man hinh Gia han ban quyen hien khi thoi han ban quyen het:
+  - Bieu tuong khoa/dong ho va thong bao ban quyen het han.
+  - So tien, so ngay gia han, ma VietQR.
+  - Ten ngan hang, chu tai khoan, so tai khoan va noi dung chuyen khoan.
+  - Nut sao chep so tai khoan.
+  - Huong dan lien he quan tri vien sau khi chuyen khoan.
+  - Nut "Kiem tra lai ban quyen"; co vong xoay, thong bao loi neu chua xac nhan.
+
+Tu tab Tien ich/Thao tac nhanh, muc Gia han ban quyen mo hop thoai VietQR va
+thong tin thanh toan; co nut Dong.
+
+======================================================================
+11. DIALOG, TRANG THAI VA THONG BAO DUNG CHUNG
+======================================================================
+
+  - Chon sheet nap file / gop cac sheet.
+  - Xem truoc va xac nhan nap file.
+  - Khach quen vang khoi file Dau ky.
+  - Chon nguon/moc khoi phuc va chon Gop/Thay toan bo.
+  - Xac nhan xoa khach gia han, xoa cong viec, dang xuat.
+  - Chon trang thai thu, sua ghi chu/hinh thuc, thao tac so dien thoai.
+  - Chon ngay/gio cho lich va cong viec.
+  - Loi tai/khoi phuc/dong bo/quyen vi tri hien bang thong bao hoac SnackBar;
+    cac thao tac co the thu lai se co nut Thu lai.
+
+======================================================================
+12. CAC FILE NGUON GIAO DIEN
+======================================================================
+
+  lib/main.dart
+    Khoi dong, trang thai tai khoan, chuan bi du lieu, onboarding va dieu huong.
+  lib/screens/auth_screen.dart
+    Dang nhap Google.
+  lib/screens/license_screen.dart
+    Ban quyen het han va thanh toan gia han.
+  lib/screens/home_screen.dart
+    Cac tab Thu cuoc, Gia han, Tien ich; bo loc, nhap/xuat, dong bo, khoi phuc.
+  lib/screens/quick_assign_screen.dart
+    Onboarding nap Dau ky va gan nhanh hinh thuc.
+  lib/screens/task_notes_screen.dart
+    Lich, nhom, cong viec, nhac gio va dong bo Google Tasks.
+  lib/widgets/customer_card.dart
+    The khach hang va cac thao tac thu cuoc/GPS/lien he.
+  lib/theme/app_theme.dart
+    Mau sac va theme Material 3.
+
+Ghi chu:
+  Tai lieu nay mo ta cac man hinh va luong tuong tac trong source hien tai.
+  Cac nut, so lieu va danh sach thay doi theo du lieu dang co, quyen tai khoan,
+  trang thai ban quyen va trang thai dong bo.

@@ -16,11 +16,13 @@ import 'package:url_launcher/url_launcher.dart';
 import '../services/db_helper.dart';
 import '../services/auth_license_service.dart';
 import '../services/cloud_sync_service.dart';
+import '../services/customer_sort.dart';
 import '../services/excel_parser.dart';
 import '../services/google_account_service.dart';
 import '../services/payment_reminder_message.dart';
 import '../services/search_normalizer.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_motion.dart';
 import '../widgets/customer_card.dart';
 import 'task_notes_screen.dart';
 import 'quick_assign_screen.dart';
@@ -187,6 +189,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _selectedStatus =
       -1; // -1: Tất cả, 99: Tác động hôm nay, 0: Chưa thu, 1: Đã thu TM, 2: Đã gạch nợ cước, 3: Đã gạch chưa thu, 4: Hẹn lại
   bool _onlyUrgentBlock = false;
+  CustomerSortOrder _customerSortOrder = CustomerSortOrder.defaultOrder;
 
   final currencyFmt = NumberFormat.currency(
     locale: 'vi_VN',
@@ -370,8 +373,9 @@ class _HomeScreenState extends State<HomeScreen> {
           b['_distanceMeters'] as double,
         ),
       );
+      return filtered;
     }
-    return filtered;
+    return sortCustomers(filtered, _customerSortOrder);
   }
 
   void _showMessage(String message) {
@@ -1440,8 +1444,7 @@ class _HomeScreenState extends State<HomeScreen> {
         customers,
         kyCuoc: snapshot['ky_cuoc'] as List<Map<String, dynamic>>,
         giaHan: snapshot['gia_han'] as List<Map<String, dynamic>>,
-        nhomGhiChu:
-            snapshot['nhom_ghi_chu'] as List<Map<String, dynamic>>,
+        nhomGhiChu: snapshot['nhom_ghi_chu'] as List<Map<String, dynamic>>,
         ghiChu: snapshot['ghi_chu'] as List<Map<String, dynamic>>,
         pretty: true,
         ownerUid: snapshot['owner_uid'] as String?,
@@ -1834,6 +1837,11 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: AppColors.surface,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
       builder: (sheetContext) => StatefulBuilder(
         builder: (context, setSheetState) => Padding(
           padding: EdgeInsets.fromLTRB(
@@ -1865,6 +1873,19 @@ class _HomeScreenState extends State<HomeScreen> {
                       ChoiceChip(
                         label: Text(area),
                         selected: selectedArea == area,
+                        selectedColor: AppColors.primary,
+                        backgroundColor: AppColors.surfaceMuted,
+                        side: BorderSide(
+                          color: selectedArea == area
+                              ? AppColors.primary
+                              : AppColors.border,
+                        ),
+                        labelStyle: TextStyle(
+                          color: selectedArea == area
+                              ? Colors.white
+                              : AppColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
                         onSelected: (_) =>
                             setSheetState(() => selectedArea = area),
                       ),
@@ -1893,41 +1914,76 @@ class _HomeScreenState extends State<HomeScreen> {
                       ChoiceChip(
                         label: Text(method),
                         selected: selectedMethod == method,
+                        selectedColor: AppColors.primary,
+                        backgroundColor: AppColors.surfaceMuted,
+                        side: BorderSide(
+                          color: selectedMethod == method
+                              ? AppColors.primary
+                              : AppColors.border,
+                        ),
+                        labelStyle: TextStyle(
+                          color: selectedMethod == method
+                              ? Colors.white
+                              : AppColors.textPrimary,
+                          fontWeight: FontWeight.w600,
+                        ),
                         onSelected: (_) =>
                             setSheetState(() => selectedMethod = method),
                       ),
                   ],
                 ),
-                const SizedBox(height: 8),
-                FilterChip(
-                  label: const Text('Sắp chặn'),
-                  selected: onlyUrgentBlock,
-                  onSelected: (value) =>
-                      setSheetState(() => onlyUrgentBlock = value),
+                const SizedBox(height: 12),
+                Container(
+                  decoration: BoxDecoration(
+                    color: AppColors.surfaceMuted,
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: SwitchListTile(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14),
+                    title: const Text(
+                      'Chỉ hiện thuê bao sắp chặn',
+                      style: TextStyle(fontWeight: FontWeight.w600),
+                    ),
+                    value: onlyUrgentBlock,
+                    activeTrackColor: AppColors.primary,
+                    onChanged: (value) =>
+                        setSheetState(() => onlyUrgentBlock = value),
+                  ),
                 ),
                 const SizedBox(height: 16),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.end,
                   children: [
-                    TextButton(
-                      onPressed: () => setSheetState(() {
-                        selectedArea = 'Tất cả';
-                        selectedMethod = 'Tất cả';
-                        onlyUrgentBlock = false;
-                      }),
-                      child: const Text('Xóa lọc'),
+                    Expanded(
+                      child: OutlinedButton(
+                        onPressed: () => setSheetState(() {
+                          selectedArea = 'Tất cả';
+                          selectedMethod = 'Tất cả';
+                          onlyUrgentBlock = false;
+                        }),
+                        style: OutlinedButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          foregroundColor: AppColors.primary,
+                          side: const BorderSide(color: AppColors.primary),
+                        ),
+                        child: const Text('Xóa lọc'),
+                      ),
                     ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: () {
-                        _applyFilters(() {
-                          _selectedArea = selectedArea;
-                          _selectedMethod = selectedMethod;
-                          _onlyUrgentBlock = onlyUrgentBlock;
-                        });
-                        Navigator.of(sheetContext).pop();
-                      },
-                      child: const Text('Áp dụng'),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: FilledButton(
+                        onPressed: () {
+                          _applyFilters(() {
+                            _selectedArea = selectedArea;
+                            _selectedMethod = selectedMethod;
+                            _onlyUrgentBlock = onlyUrgentBlock;
+                          });
+                          Navigator.of(sheetContext).pop();
+                        },
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                        ),
+                        child: const Text('Áp dụng'),
+                      ),
                     ),
                   ],
                 ),
@@ -2397,9 +2453,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ? null
                     : () => _taskNotesKey.currentState?.syncNow(),
                 icon: Icon(
-                  _isTaskNotesSyncing
-                      ? Icons.sync
-                      : Icons.cloud_sync_outlined,
+                  _isTaskNotesSyncing ? Icons.sync : Icons.cloud_sync_outlined,
                 ),
               ),
               if (_taskNotesPendingCount > 0)
@@ -2458,29 +2512,17 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
       child: Row(
         children: [
-          _summaryItem(
-            'Tiền mặt cầm',
-            currencyFmt.format(_cashTotal),
-            AppColors.success,
-          ),
+          _summaryItem('Tiền mặt cầm', _cashTotal, AppColors.success),
           Container(width: 1, height: 32, color: AppColors.border),
-          _summaryItem(
-            'Đã gạch nợ',
-            currencyFmt.format(_debtTotal),
-            Colors.blue.shade600,
-          ),
+          _summaryItem('Đã gạch nợ', _debtTotal, Colors.blue.shade600),
           Container(width: 1, height: 32, color: AppColors.border),
-          _summaryItem(
-            'Gạch chưa thu',
-            currencyFmt.format(_writtenOffTotal),
-            AppColors.warning,
-          ),
+          _summaryItem('Gạch chưa thu', _writtenOffTotal, AppColors.warning),
         ],
       ),
     );
   }
 
-  Widget _summaryItem(String label, String value, Color color) {
+  Widget _summaryItem(String label, int value, Color color) {
     return Expanded(
       child: Column(
         children: [
@@ -2493,9 +2535,9 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
           const SizedBox(height: 4),
-          Text(
-            value,
-            textAlign: TextAlign.center,
+          AnimatedMoneyText(
+            value: value,
+            formatter: currencyFmt.format,
             style: TextStyle(
               fontSize: 14,
               fontWeight: FontWeight.w800,
@@ -2588,6 +2630,79 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+          const SizedBox(width: 8),
+          PopupMenuButton<CustomerSortOrder>(
+            tooltip: 'Sắp xếp',
+            onSelected: (order) =>
+                _applyFilters(() => _customerSortOrder = order),
+            itemBuilder: (context) => [
+              _sortMenuItem(CustomerSortOrder.defaultOrder, 'Mặc định'),
+              _sortMenuItem(
+                CustomerSortOrder.amountHighToLow,
+                'Số tiền: cao → thấp',
+              ),
+              _sortMenuItem(
+                CustomerSortOrder.amountLowToHigh,
+                'Số tiền: thấp → cao',
+              ),
+              _sortMenuItem(
+                CustomerSortOrder.blockDateEarliest,
+                'Ngày chặn: sớm nhất',
+              ),
+            ],
+            child: Container(
+              height: 48,
+              width: 48,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Stack(
+                clipBehavior: Clip.none,
+                alignment: Alignment.center,
+                children: [
+                  Icon(
+                    Icons.sort_rounded,
+                    color: _customerSortOrder == CustomerSortOrder.defaultOrder
+                        ? AppColors.textPrimary
+                        : AppColors.primary,
+                    size: 20,
+                  ),
+                  if (_customerSortOrder != CustomerSortOrder.defaultOrder)
+                    Positioned(
+                      right: 7,
+                      top: 7,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: const BoxDecoration(
+                          color: AppColors.primary,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  PopupMenuItem<CustomerSortOrder> _sortMenuItem(
+    CustomerSortOrder order,
+    String label,
+  ) {
+    final isSelected = _customerSortOrder == order;
+    return PopupMenuItem(
+      value: order,
+      child: Row(
+        children: [
+          Expanded(child: Text(label)),
+          if (isSelected)
+            const Icon(Icons.check_rounded, color: AppColors.primary),
         ],
       ),
     );
@@ -2790,11 +2905,10 @@ class _HomeScreenState extends State<HomeScreen> {
     required Color color,
     required VoidCallback onTap,
   }) {
-    return Material(
-      color: Colors.white,
-      borderRadius: BorderRadius.circular(16),
-      child: InkWell(
-        onTap: onTap,
+    return TactileScale(
+      onTap: onTap,
+      child: Material(
+        color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         child: Container(
           padding: const EdgeInsets.all(13),
@@ -2916,19 +3030,19 @@ class _HomeScreenState extends State<HomeScreen> {
       button: true,
       selected: selected,
       label: label,
-      child: InkWell(
+      child: TactileScale(
         onTap: () => setState(() => _selectedTabIndex = index),
-        borderRadius: BorderRadius.circular(28),
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOut,
+          duration: AppMotion.duration,
+          curve: AppMotion.curve,
           padding: const EdgeInsets.symmetric(vertical: 3),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             mainAxisSize: MainAxisSize.min,
             children: [
               AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
+                duration: AppMotion.duration,
+                curve: AppMotion.curve,
                 padding: const EdgeInsets.symmetric(
                   horizontal: 13,
                   vertical: 4,
@@ -3005,7 +3119,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return Scaffold(
       extendBody: true,
       appBar: _buildAppBar(),
-      body: body,
+      body: SmoothTabTransition(tabKey: _selectedTabIndex, child: body),
       bottomNavigationBar: _buildFloatingBottomNavigationBar(),
     );
   }
@@ -3043,12 +3157,32 @@ class _HomeScreenState extends State<HomeScreen> {
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(20),
-                    child: Text(
-                      _allData.isEmpty
-                          ? 'Chưa có dữ liệu.\nBấm biểu tượng tải lên ở góc phải để nạp thẳng file Excel (.xlsx) hoặc CSV.'
-                          : 'Không có thuê bao nào khớp bộ lọc hiện tại.\n(Đang lọc: Hình thức = "$_selectedMethod").\nBấm chọn "Tất cả" nếu muốn xem toàn bộ thuê bao.',
-                      textAlign: TextAlign.center,
-                    ),
+                    child: _allData.isEmpty
+                        ? Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.inbox_outlined,
+                                size: 44,
+                                color: AppColors.textSecondary,
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                'Chưa có dữ liệu thu cước.',
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              FilledButton.icon(
+                                onPressed: _openQuickAssign,
+                                icon: const Icon(Icons.upload_file_rounded),
+                                label: const Text('Nạp file Đầu kỳ ngay'),
+                              ),
+                            ],
+                          )
+                        : Text(
+                            'Không có thuê bao nào khớp bộ lọc hiện tại.\n(Đang lọc: Hình thức = "$_selectedMethod").\nBấm chọn "Tất cả" nếu muốn xem toàn bộ thuê bao.',
+                            textAlign: TextAlign.center,
+                          ),
                   ),
                 )
               : ListView.builder(
@@ -3059,18 +3193,22 @@ class _HomeScreenState extends State<HomeScreen> {
                     final customer = _filteredData[index];
                     final distance = customer['_distanceMeters'] as double?;
                     final account = customer['ma_tb'].toString();
-                    return CustomerCard(
-                      customer: customer,
-                      today: _todayStr,
-                      distanceLabel: distance == null
-                          ? null
-                          : _formatDistance(distance),
-                      onCopyAccount: () => _copyText('Account', account),
-                      onPhone: () => _showPhoneActions(customer),
-                      onStatus: (status) => _updateStatus(account, status),
-                      onSaveLocation: () => _saveCustomerLocation(customer),
-                      onOpenMaps: () => _openCustomerMaps(customer),
-                      onEdit: () => _editNoteAndMethod(customer),
+                    return StaggeredSlideIn(
+                      key: ValueKey(account),
+                      index: index,
+                      child: CustomerCard(
+                        customer: customer,
+                        today: _todayStr,
+                        distanceLabel: distance == null
+                            ? null
+                            : _formatDistance(distance),
+                        onCopyAccount: () => _copyText('Account', account),
+                        onPhone: () => _showPhoneActions(customer),
+                        onStatus: (status) => _updateStatus(account, status),
+                        onSaveLocation: () => _saveCustomerLocation(customer),
+                        onOpenMaps: () => _openCustomerMaps(customer),
+                        onEdit: () => _editNoteAndMethod(customer),
+                      ),
                     );
                   },
                 ),
@@ -3238,8 +3376,14 @@ class _HomeScreenState extends State<HomeScreen> {
               : ListView.builder(
                   padding: const EdgeInsets.only(top: 4, bottom: 96),
                   itemCount: _visibleRenewals.length,
-                  itemBuilder: (context, index) =>
-                      _buildRenewalCard(_visibleRenewals[index]),
+                  itemBuilder: (context, index) {
+                    final renewal = _visibleRenewals[index];
+                    return StaggeredSlideIn(
+                      key: ValueKey(renewal['id'] ?? renewal['ma_tb']),
+                      index: index,
+                      child: _buildRenewalCard(renewal),
+                    );
+                  },
                 ),
         ),
       ],

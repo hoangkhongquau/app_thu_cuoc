@@ -45,25 +45,21 @@ receivers và quyền exact alarm theo hướng dẫn của `flutter_local_notif
 
 ## Chuyển dữ liệu Firestore cũ
 
-Để giữ và chuyển các backup cũ (`backups`, `sync_customers`, `sync_state`) mà
-không khóa quyền đọc trước khi di trú:
+Backup chính hiện được lưu trên Google Drive. Rules trong `firestore.rules`
+vẫn cho phép mỗi người dùng đọc/ghi các subcollection cũ của chính UID đó
+(`backups`, `sync_customers`, `sync_state`) để tài khoản chưa di trú không bị
+chặn quyền. Không có quyền truy cập chéo giữa các UID.
 
-1. Tạm trỏ `firestore.rules` trong `firebase.json` sang
-   `firestore.migration.rules`, rồi deploy rules này. Đây là rules chuyển tiếp
-   có quyền truy cập cũ theo UID; không dùng làm cấu hình cuối.
-2. Phát hành ứng dụng mới. Khi tài khoản đăng nhập và cho phép Google Drive,
-   ứng dụng chép backup sang Drive, đọc kiểm tra `latest.json`, rồi mới xóa
-   các subcollection Firestore cũ. Không xóa thủ công các collection cũ trước
-   khi thấy di trú thành công trên từng tài khoản.
-3. Sau khi các tài khoản cần giữ dữ liệu đã chạy bản mới, trỏ lại
-   `firestore.rules` trong `firebase.json` về `firestore.rules` (quy tắc cuối)
-   và deploy Firestore rules/indexes. Rules cuối chỉ cho phép document
-   `users/{uid}` với `expire_at`, `is_active`, `active_device_id`; đăng nhập
-   cũng loại bỏ `ho_ten`/`email` cũ khỏi hồ sơ.
+Khi tài khoản đăng nhập và cấp quyền Google Drive, ứng dụng chép dữ liệu cũ
+sang Drive, xác minh `latest.json`, rồi mới xóa các document Firestore cũ và
+các trường hồ sơ `ho_ten`/`email`. Nếu chưa cấp quyền Drive hoặc quá trình
+di trú chưa hoàn tất, dữ liệu cũ vẫn còn trong Firestore và chỉ chủ UID đó
+được đọc/ghi. Không xóa thủ công trước khi xác minh bản Drive.
 
-Không deploy rules cuối trước khi các tài khoản cũ di trú xong: rules cuối
-không cấp quyền vào dữ liệu khách hàng Firestore và ứng dụng sẽ không thể lấy
-được dữ liệu cũ để chuyển.
+`firestore.migration.rules` là rules chuyển tiếp cho đợt di trú; cấu hình triển
+khai lâu dài là `firestore.rules`. Rules lâu dài giữ nguyên giới hạn hồ sơ bản
+quyền: chỉ tạo hồ sơ trial trong thời hạn cho phép, và chỉ cập nhật
+`active_device_id` (kể cả hồ sơ legacy hợp lệ).
 
 ## Web SQLite
 

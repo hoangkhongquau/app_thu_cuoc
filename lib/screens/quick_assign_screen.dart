@@ -438,6 +438,13 @@ class _QuickAssignScreenState extends State<QuickAssignScreen> {
                   ],
                 ),
               ),
+              if (widget.onFinished != null) ...[
+                const SizedBox(height: 8),
+                TextButton(
+                  onPressed: _isLoading ? null : _finish,
+                  child: const Text('Bỏ qua, nạp sau'),
+                ),
+              ],
             ],
           ),
         ),

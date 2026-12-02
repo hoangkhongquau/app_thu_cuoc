@@ -8,7 +8,9 @@ class GoogleAccountService {
   static const driveScope = 'https://www.googleapis.com/auth/drive.appdata';
   static const tasksScope = 'https://www.googleapis.com/auth/tasks';
 
-  final GoogleSignIn _googleSignIn = GoogleSignIn(scopes: [driveScope]);
+  final GoogleSignIn _googleSignIn = GoogleSignIn(
+    scopes: [driveScope, tasksScope],
+  );
 
   Future<GoogleSignInAccount?> signInSilently() =>
       _googleSignIn.signInSilently();
